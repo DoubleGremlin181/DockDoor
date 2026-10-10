@@ -17,6 +17,11 @@ final class SpaceTopology: @unchecked Sendable {
         case displaysChanged
         case screenParametersChanged
         case activeSpaceChanged
+        /// Desktops that now sit on another display than at the previous
+        /// read: a desktop dragged between displays in Mission Control. Their
+        /// windows were shifted by the window server alone, like our own
+        /// Space moves.
+        case spacesMovedDisplay(Set<CGSSpaceID>)
         case willSleep
         case didWake
     }
@@ -97,6 +102,8 @@ final class SpaceTopology: @unchecked Sendable {
     private let lock = NSLock()
     private var displayTable: DisplayTable?
     private var spaceTable: SpaceTable?
+    /// Survives invalidation, so a rebuild can tell which desktops changed display
+    private var lastSpaceTable: SpaceTable?
     private var membershipTable: MembershipTable?
     private var displayGeneration: UInt64 = 0
     private var spaceGeneration: UInt64 = 0
@@ -122,6 +129,48 @@ final class SpaceTopology: @unchecked Sendable {
             self?.publish(.didWake)
         })
         CGDisplayRegisterReconfigurationCallback(Self.reconfigurationCallback, Unmanaged.passUnretained(self).toOpaque())
+        watchSpacesPreferences()
+    }
+
+    // MARK: - Spaces preferences (desktops dragged between displays)
+
+    /// Dragging a desktop to another display in Mission Control posts no
+    /// notification at all (measured on macOS 26), but the Dock rewrites its
+    /// Spaces preferences right after. That write is the only event-driven
+    /// signal, so it triggers a fresh table read, whose diff reports the
+    /// desktops that changed display.
+    private static let spacesPreferencesPath = ("~/Library/Preferences/com.apple.spaces.plist" as NSString).expandingTildeInPath
+    private var spacesFileSource: DispatchSourceFileSystemObject?
+    private var spacesReadWorkItem: DispatchWorkItem?
+
+    private func watchSpacesPreferences() {
+        let descriptor = open(Self.spacesPreferencesPath, O_EVTONLY)
+        guard descriptor >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .delete, .rename, .attrib], queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            if source.data.contains(.delete) || source.data.contains(.rename) {
+                // cfprefsd replaces the file; follow the new one.
+                source.cancel()
+                spacesFileSource = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.watchSpacesPreferences() }
+            }
+            scheduleSpacesPreferencesRead()
+        }
+        source.setCancelHandler { close(descriptor) }
+        source.resume()
+        spacesFileSource = source
+    }
+
+    private func scheduleSpacesPreferencesRead() {
+        spacesReadWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            invalidateSpaces()
+            _ = spaces(maxAge: 0)
+        }
+        spacesReadWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
     }
 
     private static let reconfigurationCallback: CGDisplayReconfigurationCallBack = { _, flags, userInfo in
@@ -219,8 +268,37 @@ final class SpaceTopology: @unchecked Sendable {
             return table
         }
         let table = Self.parseManagedDisplaySpaces(displays: displays(), generation: lock.withLock { spaceGeneration })
-        lock.withLock { spaceTable = table }
+        let previous = lock.withLock { () -> SpaceTable? in
+            defer { spaceTable = table }
+            return spaceTable ?? lastSpaceTable
+        }
+        lock.withLock { lastSpaceTable = table }
+        let moved = Self.spacesThatChangedDisplay(from: previous, to: table)
+        if !moved.isEmpty {
+            let deliver: () -> Void = { [weak self] in _ = self?.publish(.spacesMovedDisplay(moved)) }
+            if Thread.isMainThread { deliver() } else { DispatchQueue.main.async(execute: deliver) }
+        }
         return table
+    }
+
+    /// Desktops present in both tables whose display differs. Matched by
+    /// uuid (the persistent identity) so a desktop macOS re-minted keeps
+    /// counting; fullscreen Spaces are never reported.
+    static func spacesThatChangedDisplay(from previous: SpaceTable?, to current: SpaceTable) -> Set<CGSSpaceID> {
+        guard let previous else { return [] }
+        var displayByUUID: [String: String] = [:]
+        for display in previous.displays {
+            for space in display.spaces where !space.uuid.isEmpty {
+                displayByUUID[space.uuid] = display.identifier
+            }
+        }
+        var moved: Set<CGSSpaceID> = []
+        for display in current.displays {
+            for space in display.spaces where !space.isFullscreen {
+                if let before = displayByUUID[space.uuid], before != display.identifier { moved.insert(space.id) }
+            }
+        }
+        return moved
     }
 
     /// Window membership for every Space. Cached briefly: consecutive

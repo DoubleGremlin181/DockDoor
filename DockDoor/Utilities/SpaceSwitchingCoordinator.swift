@@ -42,7 +42,7 @@ final class SpaceSwitchingCoordinator {
                     // Display added/removed or resolution changed: the
                     // session's rows and the panel's screen are stale.
                     self?.handleScreenParametersChanged()
-                case .displaysWillChange, .willSleep, .didWake:
+                case .displaysWillChange, .willSleep, .didWake, .spacesMovedDisplay:
                     break
                 }
             }

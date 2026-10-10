@@ -242,6 +242,31 @@ enum WindowFrameSync {
         }
     }
 
+    /// Repairs the windows of desktops that macOS just moved to another
+    /// display (dragged there in Mission Control): the window server shifted
+    /// them exactly like one of our Space moves, and apps that never follow
+    /// are left believing the old display until their next zoom or Fill.
+    static func heal(spaces: Set<CGSSpaceID>) async {
+        let areas = await MainActor.run { displayAreas() }
+        guard areas.count > 1 else { return }
+        let cid = CGSMainConnectionID()
+        for space in spaces {
+            for windowID in CGSCopyWindowsForSpace(cid, space) where isOrdinaryWindow(windowID) {
+                guard let element = await axElement(for: windowID) else { continue }
+                if await !repair(windowID, element: element, areas: areas) {
+                    await MainActor.run { Watcher.shared.noteUnsettled(windowID) }
+                }
+            }
+        }
+    }
+
+    /// Layer 0 and big enough to be a document window, not a helper surface
+    private static func isOrdinaryWindow(_ windowID: CGWindowID) -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: AnyObject]], let info = list.first else { return false }
+        guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0, let bounds = CGRect(cgWindowBounds: info[kCGWindowBounds as String]) else { return false }
+        return bounds.width >= 100 && bounds.height >= 100
+    }
+
     /// Returns whether the window needs no further attention.
     @discardableResult
     private static func repair(_ windowID: CGWindowID, element: AXUIElement, areas: [DisplayArea]) async -> Bool {
@@ -254,21 +279,30 @@ enum WindowFrameSync {
         return true
     }
 
-    /// Runs `heal` at launch and once display changes settle, and retries
-    /// windows whose follow gave up once Spaces change (their app may have
-    /// thawed by then). Independent of Display Layout Memory: every Space
-    /// move across displays needs it.
+    /// Runs `heal` at launch and once display changes settle, repairs the
+    /// windows of desktops dragged to another display, and retries windows
+    /// whose follow gave up once Spaces change (their app may have thawed by
+    /// then). Independent of Display Layout Memory: every Space move across
+    /// displays needs it.
     @MainActor
     final class Watcher {
         static let shared = Watcher()
         private static let launchDelay: UInt64 = 3_000_000_000
         private static let settle: UInt64 = 5_000_000_000
         private static let spaceChangeDelay: UInt64 = 1_000_000_000
+        /// Apps that follow a desktop move themselves have done so by then
+        private static let movedSpacesDelay: UInt64 = 1_000_000_000
+        private static let movedSpacesSecondPass: UInt64 = 3_000_000_000
+        /// Desktops change display during a display change too; the settle heal covers those
+        private static let displayQuiet: TimeInterval = 10
 
         private var subscription: UUID?
         private var unsettled: Set<CGWindowID> = []
+        private var movedSpaces: Set<CGSSpaceID> = []
+        private var lastDisplayEvent = Date.distantPast
         private var healTask: Task<Void, Never>?
         private var retryTask: Task<Void, Never>?
+        private var movedTask: Task<Void, Never>?
 
         private init() {}
 
@@ -285,7 +319,23 @@ enum WindowFrameSync {
         private func handle(_ event: SpaceTopology.Event) {
             switch event {
             case .displaysChanged, .screenParametersChanged, .didWake:
+                lastDisplayEvent = Date()
                 scheduleHeal(after: Self.settle)
+            case let .spacesMovedDisplay(spaceIDs):
+                guard Date().timeIntervalSince(lastDisplayEvent) > Self.displayQuiet else { return }
+                DebugLogger.log("WindowFrameSync", details: "desktops \(spaceIDs.sorted()) changed display; checking their windows")
+                movedSpaces.formUnion(spaceIDs)
+                movedTask?.cancel()
+                movedTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: Self.movedSpacesDelay)
+                    guard !Task.isCancelled, let self else { return }
+                    let spaces = movedSpaces
+                    movedSpaces = []
+                    await WindowFrameSync.heal(spaces: spaces)
+                    try? await Task.sleep(nanoseconds: Self.movedSpacesSecondPass)
+                    guard !Task.isCancelled else { return }
+                    await WindowFrameSync.heal(spaces: spaces)
+                }
             case .activeSpaceChanged:
                 guard !unsettled.isEmpty, retryTask == nil else { return }
                 retryTask = Task { [weak self] in
@@ -293,7 +343,9 @@ enum WindowFrameSync {
                     await self?.retryUnsettled()
                     self?.retryTask = nil
                 }
-            case .displaysWillChange, .willSleep:
+            case .displaysWillChange:
+                lastDisplayEvent = Date()
+            case .willSleep:
                 break
             }
         }

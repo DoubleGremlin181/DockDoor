@@ -86,7 +86,7 @@ enum SpaceSwitcherEngine {
                 // macOS migrates Spaces to new IDs; learn (and prune dead
                 // IDs) once the new topology is stable.
                 scheduleLearning(after: 3)
-            case .displaysWillChange, .willSleep, .didWake:
+            case .displaysWillChange, .willSleep, .didWake, .spacesMovedDisplay:
                 break
             }
         }

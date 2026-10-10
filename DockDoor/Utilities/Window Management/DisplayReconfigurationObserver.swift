@@ -40,7 +40,7 @@ final class DisplayReconfigurationObserver {
             case .screenParametersChanged: .screenParametersChanged
             case .willSleep: .willSleep
             case .didWake: .didWake
-            case .activeSpaceChanged: nil
+            case .activeSpaceChanged, .spacesMovedDisplay: nil
             }
             if let mapped {
                 MainActor.assumeIsolated { self.handle(mapped) }
