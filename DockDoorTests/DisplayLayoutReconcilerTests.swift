@@ -436,4 +436,11 @@ struct DisplayLayoutReconcilerTests {
         let huge = R.mapFrame(CGRect(x: 0, y: 0, width: 5000, height: 5000), from: bounds.size, to: bounds, visible: visible)
         #expect(huge.size == visible.size)
     }
+
+    @Test func mapFrameStartsADisplayWideWindowAtTheEdge() {
+        // VS Code remembered 2560 wide at x = -512 on a 2560-wide display: back at the left edge, not hanging off it.
+        let bounds = CGRect(x: 1512, y: 0, width: 2560, height: 1440)
+        let mapped = R.mapFrame(CGRect(x: -512, y: 0, width: 2560, height: 860), from: bounds.size, to: bounds, visible: bounds)
+        #expect(mapped == CGRect(x: 1512, y: 0, width: 2560, height: 860))
+    }
 }

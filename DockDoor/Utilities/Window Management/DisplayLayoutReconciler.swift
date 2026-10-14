@@ -282,6 +282,9 @@ enum DisplayLayoutReconciler {
         var frame = frame
         frame.size.width = min(frame.width, visible.width)
         frame.size.height = min(frame.height, visible.height)
+        // As wide or tall as the display: nothing to gain from an offset.
+        if frame.width >= visible.width - 4 { frame.origin.x = visible.minX }
+        if frame.height >= visible.height - 4 { frame.origin.y = visible.minY }
         let grab = min(80, frame.width)
         if frame.minX > visible.maxX - grab { frame.origin.x = visible.maxX - grab }
         if frame.maxX < visible.minX + grab { frame.origin.x = visible.minX + grab - frame.width }

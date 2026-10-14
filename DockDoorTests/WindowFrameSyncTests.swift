@@ -99,4 +99,47 @@ struct WindowFrameSyncTests {
         #expect(!S.matches(laptop, CGRect(x: 0, y: 32, width: 1512, height: 863)))
         #expect(!S.matches(laptop, shifted))
     }
+
+    @Test func placeLeavesReachableAgreedWindowsAlone() {
+        let home = S.DisplayArea(bounds: laptopDisplay, usable: laptop, displayID: 1)
+        #expect(S.place(app: laptop, server: laptop, home: home, areas: areas) == nil)
+        // Pushed partly off the right edge by the user, title bar still grabbable: fine.
+        let partlyOff = CGRect(x: 1200, y: 100, width: 800, height: 600)
+        #expect(S.place(app: partlyOff, server: partlyOff, home: home, areas: areas) == nil)
+    }
+
+    @Test func placeFitsWhatADisplayRemovalLeftOversizeOrOffScreen() {
+        let home = S.DisplayArea(bounds: laptopDisplay, usable: laptop, displayID: 1)
+        let onlyLaptop = [home]
+        // VS Code after the DELL left at wake: 2560 wide hanging off the left, app agreeing.
+        let wide = CGRect(x: -1048, y: 32, width: 2560, height: 860)
+        #expect(S.place(app: wide, server: wide, home: home, areas: onlyLaptop) == laptop)
+        // Chrome: window server put it entirely off-screen in the vanished display's area; app still on the laptop.
+        let offRight = CGRect(x: 1777, y: 32, width: 1512, height: 860)
+        #expect(S.place(app: laptop, server: offRight, home: home, areas: onlyLaptop) == laptop)
+        let offLeft = CGRect(x: -2663, y: 32, width: 1512, height: 860)
+        #expect(S.place(app: laptop, server: offLeft, home: home, areas: onlyLaptop) == laptop)
+        // App believes a display that no longer exists; the server frame is fine: tell it the server frame.
+        let onDell = CGRect(x: 1600, y: 100, width: 1000, height: 600)
+        let onLaptop = CGRect(x: 100, y: 100, width: 1000, height: 600)
+        #expect(S.place(app: onDell, server: onLaptop, home: home, areas: onlyLaptop) == onLaptop)
+    }
+
+    @Test func placeKeepsFillStaysFillForStaleWindows() {
+        let laptopArea = S.DisplayArea(bounds: laptopDisplay, usable: laptop, displayID: 1)
+        let externalArea = S.DisplayArea(bounds: externalDisplay, usable: external, displayID: 2)
+        // Stale after a desktop drag: app fills the laptop, server has the same-size shift on the external.
+        #expect(S.place(app: laptop, server: shifted, home: externalArea, areas: [laptopArea, externalArea]) == external)
+        // Hand-sized, same situation: just adopt the server frame.
+        let server = CGRect(x: 1700, y: 80, width: 1001, height: 662)
+        #expect(S.place(app: CGRect(x: 102, y: 70, width: 1001, height: 662), server: server, home: externalArea, areas: [laptopArea, externalArea]) == server)
+    }
+
+    @Test func reachableNeedsAGrabbableTitleBarAndAFittingSize() {
+        #expect(S.isReachable(CGRect(x: 1430, y: 100, width: 800, height: 600), in: laptop), "82 pt of the top edge inside")
+        #expect(!S.isReachable(CGRect(x: 1450, y: 100, width: 800, height: 600), in: laptop))
+        #expect(S.isReachable(CGRect(x: 0, y: 32, width: 1513, height: 860), in: laptop), "a point over is within tolerance")
+        #expect(!S.isReachable(CGRect(x: 0, y: 32, width: 1520, height: 860), in: laptop), "wider than the display")
+        #expect(!S.isReachable(CGRect(x: 100, y: 900, width: 800, height: 600), in: laptop), "title bar below the Dock")
+    }
 }

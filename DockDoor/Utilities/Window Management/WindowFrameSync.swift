@@ -71,12 +71,39 @@ enum WindowFrameSync {
         guard let source = area(of: before), let target = landed, source != target else { return nil }
         if DisplayLayoutReconciler.fills(before, source.usable) { return target.usable }
         if target.usable.insetBy(dx: -tolerance, dy: -tolerance).contains(server) { return nil }
-        var fitted = server
-        fitted.size.width = min(server.width, target.usable.width)
-        fitted.size.height = min(server.height, target.usable.height)
-        fitted.origin.x = min(max(server.minX, target.usable.minX), target.usable.maxX - fitted.width)
-        fitted.origin.y = min(max(server.minY, target.usable.minY), target.usable.maxY - fitted.height)
+        return fit(server, into: target.usable)
+    }
+
+    /// Shrinks a frame to the usable area if it is bigger and moves it inside
+    static func fit(_ frame: CGRect, into usable: CGRect) -> CGRect {
+        var fitted = frame
+        fitted.size.width = min(frame.width, usable.width)
+        fitted.size.height = min(frame.height, usable.height)
+        fitted.origin.x = min(max(frame.minX, usable.minX), usable.maxX - fitted.width)
+        fitted.origin.y = min(max(frame.minY, usable.minY), usable.maxY - fitted.height)
         return fitted
+    }
+
+    /// Whether a window can be used where the window server has it: not
+    /// bigger than its display's usable area, and with a grabbable strip of
+    /// its top edge inside it. Windows the user pushed partly off-screen pass.
+    static func isReachable(_ frame: CGRect, in usable: CGRect) -> Bool {
+        guard frame.width <= usable.width + tolerance, frame.height <= usable.height + tolerance else { return false }
+        let strip = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: min(40, frame.height)).intersection(usable)
+        return !strip.isNull && strip.width >= 80 && strip.height >= 20
+    }
+
+    /// Where a window that is already in place should be, given the display
+    /// its Space is on (`home`): nil leaves it alone. Catches what a display
+    /// removal at wake leaves behind — windows shifted off-screen or wider
+    /// than the display, with the app agreeing or not — and apps still
+    /// placing their window on a display that is gone.
+    static func place(app: CGRect, server: CGRect, home: DisplayArea, areas: [DisplayArea]) -> CGRect? {
+        let reachable = isReachable(server, in: home.usable)
+        if reachable, matches(app, server) { return nil }
+        let believed = areas.first { $0.bounds.contains(CGPoint(x: app.midX, y: app.midY)) }
+        if let believed, believed != home, DisplayLayoutReconciler.fills(app, believed.usable) { return home.usable }
+        return reachable ? server : fit(server, into: home.usable)
     }
 
     private static func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
@@ -234,11 +261,38 @@ enum WindowFrameSync {
     /// answered it. The frame is fitted like an arrival, so a window that
     /// filled the display its app believes in fills the one it is on.
     static func heal() async {
-        let areas = await MainActor.run { displayAreas() }
-        guard areas.count > 1 else { return }
+        let geometry = await MainActor.run { Geometry() }
         for info in WindowUtil.cachedWindowsUnfiltered() where !info.isWindowlessApp {
             guard !AXResponsiveness.isUnresponsive(info.app.processIdentifier) else { continue }
-            await repair(info.id, element: info.axElement, areas: areas)
+            await repair(info.id, element: info.axElement, geometry: geometry)
+        }
+    }
+
+    /// The displays and which of them each Space is on, read on the main actor
+    struct Geometry {
+        let areas: [DisplayArea]
+        let areaBySpace: [CGSSpaceID: DisplayArea]
+
+        @MainActor
+        init() {
+            let areas = displayAreas()
+            let topology = SpaceTopology.shared
+            let displays = topology.displays()
+            var areaBySpace: [CGSSpaceID: DisplayArea] = [:]
+            for display in topology.spaces(maxAge: 1).displays {
+                guard let displayID = displays.displayID(forCGSIdentifier: display.identifier), let area = areas.first(where: { $0.displayID == displayID }) else { continue }
+                for space in display.spaces {
+                    areaBySpace[space.id] = area
+                }
+            }
+            self.areas = areas
+            self.areaBySpace = areaBySpace
+        }
+
+        /// The display a window belongs to: its Space's, else the one holding it
+        func home(of windowID: CGWindowID, server: CGRect) -> DisplayArea? {
+            windowID.cgsSpaces().compactMap { areaBySpace[$0] }.first
+                ?? areas.first { $0.bounds.contains(CGPoint(x: server.midX, y: server.midY)) }
         }
     }
 
@@ -247,13 +301,13 @@ enum WindowFrameSync {
     /// them exactly like one of our Space moves, and apps that never follow
     /// are left believing the old display until their next zoom or Fill.
     static func heal(spaces: Set<CGSSpaceID>) async {
-        let areas = await MainActor.run { displayAreas() }
-        guard areas.count > 1 else { return }
+        let geometry = await MainActor.run { Geometry() }
+        guard geometry.areas.count > 1 else { return }
         let cid = CGSMainConnectionID()
         for space in spaces {
             for windowID in CGSCopyWindowsForSpace(cid, space) where isOrdinaryWindow(windowID) {
                 guard let element = await axElement(for: windowID) else { continue }
-                if await !repair(windowID, element: element, areas: areas) {
+                if await !repair(windowID, element: element, geometry: geometry) {
                     await MainActor.run { Watcher.shared.noteUnsettled(windowID) }
                 }
             }
@@ -269,11 +323,12 @@ enum WindowFrameSync {
 
     /// Returns whether the window needs no further attention.
     @discardableResult
-    private static func repair(_ windowID: CGWindowID, element: AXUIElement, areas: [DisplayArea]) async -> Bool {
+    private static func repair(_ windowID: CGWindowID, element: AXUIElement, geometry: Geometry) async -> Bool {
         guard let server = serverFrame(of: windowID) else { return true }
         guard let app = await appFrame(of: element) else { return false }
-        guard strayed(app: app, server: server, displays: areas.map(\.bounds)) else { return true }
-        let frame = arrival(before: app, server: server, areas: areas) ?? server
+        guard let home = geometry.home(of: windowID, server: server),
+              let frame = place(app: app, server: server, home: home, areas: geometry.areas)
+        else { return true }
         DebugLogger.log("WindowFrameSync", details: "window \(windowID) astray: app has \(app), window server \(server); setting \(frame)")
         await setFrame(of: element, to: frame)
         return true
@@ -360,13 +415,13 @@ enum WindowFrameSync {
         }
 
         private func retryUnsettled() async {
-            let areas = displayAreas()
+            let geometry = Geometry()
             for windowID in unsettled {
                 guard let element = await axElement(for: windowID) else {
                     unsettled.remove(windowID)
                     continue
                 }
-                if await repair(windowID, element: element, areas: areas) {
+                if await repair(windowID, element: element, geometry: geometry) {
                     unsettled.remove(windowID)
                 }
             }
