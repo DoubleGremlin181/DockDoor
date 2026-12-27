@@ -51,3 +51,40 @@ jobs:
             build.log
             test.log
           if-no-files-found: ignore
+
+  # Temporary: what the hosted macOS images offer for integration tests.
+  probe:
+    if: github.repository == 'DoubleGremlin181/DockDoor'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchains
+        run: |
+          sw_vers
+          ls -d /Applications/Xcode* || true
+          xcodebuild -version
+          xcrun --show-sdk-version
+      - name: Session probe
+        run: |
+          cd .github/fork-ci
+          clang -fobjc-arc -framework Cocoa -framework ApplicationServices probe.m -o /tmp/probe
+          /tmp/probe
+      - name: Virtual display
+        run: |
+          cd .github/fork-ci
+          clang -fobjc-arc -framework Cocoa -framework CoreGraphics vdisplay.m -o /tmp/vdisplay
+          system_profiler SPDisplaysDataType | grep -E "Resolution|Display Type|Virtual|Main Display" || true
+          (sleep 6) | /tmp/vdisplay 1920 1080 7 &
+          sleep 3
+          echo "--- with the virtual display attached"
+          /tmp/probe | grep -E "^screen" || true
+          wait
+          sleep 2
+          echo "--- after it was detached"
+          /tmp/probe | grep -E "^screen" || true
+
