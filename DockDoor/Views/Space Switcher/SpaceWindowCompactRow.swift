@@ -43,7 +43,7 @@ struct SpaceWindowCompactRow: View {
     }
 
     private var cornerRadius: CGFloat {
-        CardRadius.base + (CardRadius.innerPadding * appearance.globalPaddingMultiplier)
+        appearance.radii.card
     }
 
     var body: some View {
