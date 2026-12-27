@@ -166,8 +166,23 @@ final class SpaceTopology: @unchecked Sendable {
         }
     }
 
+    #if DEBUG
+        /// Injected state stands until the test injects the way back; the
+        /// real session is neither locked nor asleep while a test runs.
+        private var presenceIsInjected = false
+
+        func debugInject(_ signal: UserPresence.Signal) {
+            DebugLogger.log("Presence", details: "injected \(signal)")
+            apply(presence.handle(signal))
+            presenceIsInjected = !presence.isPresent
+        }
+    #endif
+
     /// A display event while away is the moment a missed unlock or wake would matter.
     private func reconcilePresence() {
+        #if DEBUG
+            guard !presenceIsInjected else { return }
+        #endif
         guard !presence.isPresent else { return }
         apply(presence.reconcile(locked: Self.sessionIsLocked(), screensAsleep: Self.displaysAreAsleep()))
     }

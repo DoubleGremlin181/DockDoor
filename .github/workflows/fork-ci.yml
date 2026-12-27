@@ -42,6 +42,12 @@ jobs:
             grep -E 'error:|✘|✔ Suite|Suite .* (passed|failed)|Test run with|Test Suite .* (passed|failed)|Executed [0-9]+ tests|recorded an issue|\*\* TEST ' || true
           grep -q '\*\* TEST SUCCEEDED \*\*' test.log
 
+      # Exploratory until the hosted image is known to grant Accessibility to
+      # what the job starts: reported, but not yet allowed to fail the run.
+      - name: End-to-end checks
+        continue-on-error: true
+        run: .github/fork-ci/integration.sh build/ci.noindex/Build/Products/Debug/DockDoor.app
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -50,6 +56,7 @@ jobs:
           path: |
             build.log
             test.log
+            ~/Library/Logs/DockDoor
           if-no-files-found: ignore
 
   # Temporary: what the hosted macOS images offer for integration tests.
