@@ -83,8 +83,9 @@ struct DisplayChangeCoalescerTests {
         #expect(c.handle(.beginConfiguration, now: at(60.5), signature: { two }, isBusy: { false }) == [.capturePreChange, .armTimer(C.wakeSettle - 0.5)])
         #expect(c.handle(.postConfiguration, now: at(61), signature: { two }, isBusy: { false }) == [.armTimer(C.wakeSettle - 1)])
         // Past the settle period the plain debounce applies again.
-        #expect(c.handle(.screenParametersChanged, now: at(64.5), signature: { two }, isBusy: { false }) == [.armTimer(C.debounce)])
-        #expect(c.handle(.timer, now: at(65.5), signature: { two }, isBusy: { false }) == [.act(previous: one, current: two)])
+        let nearlySettled = 60 + C.wakeSettle - 0.5
+        #expect(c.handle(.screenParametersChanged, now: at(nearlySettled), signature: { two }, isBusy: { false }) == [.armTimer(C.debounce)])
+        #expect(c.handle(.timer, now: at(nearlySettled + C.debounce), signature: { two }, isBusy: { false }) == [.act(previous: one, current: two)])
     }
 
     @Test func wakeWithoutSleepStillSettles() {

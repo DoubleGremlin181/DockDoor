@@ -119,17 +119,66 @@ final class SpaceTopology: @unchecked Sendable {
         })
         tokens.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.invalidateDisplays()
+            self?.reconcilePresence()
             self?.publish(.screenParametersChanged)
         })
-        tokens.append(workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.publish(.willSleep)
-        })
-        tokens.append(workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.invalidateDisplays()
-            self?.publish(.didWake)
-        })
+        let presenceSignals: [(NotificationCenter, Notification.Name, UserPresence.Signal)] = [
+            (workspace, NSWorkspace.willSleepNotification, .systemWillSleep),
+            (workspace, NSWorkspace.didWakeNotification, .systemDidWake),
+            (workspace, NSWorkspace.screensDidSleepNotification, .screensDidSleep),
+            (workspace, NSWorkspace.screensDidWakeNotification, .screensDidWake),
+            (workspace, NSWorkspace.sessionDidResignActiveNotification, .sessionLocked),
+            (workspace, NSWorkspace.sessionDidBecomeActiveNotification, .sessionUnlocked),
+            (DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsLocked"), .sessionLocked),
+            (DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsUnlocked"), .sessionUnlocked),
+        ]
+        for (center, name, signal) in presenceSignals {
+            tokens.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                DebugLogger.log("Presence", details: "\(signal)")
+                apply(presence.handle(signal))
+            })
+        }
+        apply(presence.reconcile(locked: Self.sessionIsLocked(), screensAsleep: Self.displaysAreAsleep()))
         CGDisplayRegisterReconfigurationCallback(Self.reconfigurationCallback, Unmanaged.passUnretained(self).toOpaque())
         watchSpacesPreferences()
+    }
+
+    // MARK: - Presence (main thread)
+
+    /// `.willSleep` and `.didWake` are published when the user leaves and
+    /// returns, not only for system sleep; see `UserPresence`.
+    private var presence = UserPresence()
+
+    var isUserPresent: Bool { presence.isPresent }
+
+    private func apply(_ transition: UserPresence.Transition?) {
+        switch transition {
+        case .left:
+            DebugLogger.log("Presence", details: "user left (asleep, displays off or locked)")
+            publish(.willSleep)
+        case .returned:
+            DebugLogger.log("Presence", details: "user returned")
+            invalidateDisplays()
+            publish(.didWake)
+        case nil:
+            break
+        }
+    }
+
+    /// A display event while away is the moment a missed unlock or wake would matter.
+    private func reconcilePresence() {
+        guard !presence.isPresent else { return }
+        apply(presence.reconcile(locked: Self.sessionIsLocked(), screensAsleep: Self.displaysAreAsleep()))
+    }
+
+    private static func sessionIsLocked() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (session["CGSSessionScreenIsLocked"] as? Bool) == true
+    }
+
+    private static func displaysAreAsleep() -> Bool {
+        CGDisplayIsAsleep(CGMainDisplayID()) != 0
     }
 
     // MARK: - Spaces preferences (desktops dragged between displays)
@@ -178,7 +227,10 @@ final class SpaceTopology: @unchecked Sendable {
         let topology = Unmanaged<SpaceTopology>.fromOpaque(userInfo).takeUnretainedValue()
         let event: Event = flags.contains(.beginConfigurationFlag) ? .displaysWillChange : .displaysChanged
         let deliver = {
-            if event == .displaysChanged { topology.invalidateDisplays() }
+            if event == .displaysChanged {
+                topology.invalidateDisplays()
+                topology.reconcilePresence()
+            }
             topology.publish(event)
         }
         if Thread.isMainThread { deliver() } else { DispatchQueue.main.async(execute: deliver) }

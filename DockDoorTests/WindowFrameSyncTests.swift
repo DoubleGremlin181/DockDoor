@@ -142,4 +142,51 @@ struct WindowFrameSyncTests {
         #expect(!S.isReachable(CGRect(x: 0, y: 32, width: 1520, height: 860), in: laptop), "wider than the display")
         #expect(!S.isReachable(CGRect(x: 100, y: 900, width: 800, height: 600), in: laptop), "title bar below the Dock")
     }
+
+    @Test func placeLeavesSameDisplayDisagreementsAlone() {
+        let home = S.DisplayArea(bounds: laptopDisplay, usable: laptop, displayID: 1)
+        // An app that reports its frame 8 pt off: repeating the server frame would walk the window.
+        let server = CGRect(x: 100, y: 100, width: 1000, height: 600)
+        #expect(S.place(app: server.offsetBy(dx: 8, dy: 8), server: server, home: home, areas: [home]) == nil)
+        // Stage Manager strip: listed at thumbnail size while the app keeps the real frame.
+        let thumbnail = CGRect(x: 20, y: 300, width: 160, height: 100)
+        #expect(S.place(app: server, server: thumbnail, home: home, areas: [home]) == nil)
+        // Off-screen is still repaired when the app agrees with the display.
+        let offRight = CGRect(x: 1777, y: 32, width: 1000, height: 600)
+        #expect(S.place(app: server, server: offRight, home: home, areas: [home]) == CGRect(x: 512, y: 32, width: 1000, height: 600))
+    }
+
+    @Test func nearestAreaFindsAHomeForWindowsOffEveryDisplay() {
+        let laptopArea = S.DisplayArea(bounds: laptopDisplay, usable: laptop, displayID: 1)
+        let externalArea = S.DisplayArea(bounds: externalDisplay, usable: external, displayID: 2)
+        let both = [laptopArea, externalArea]
+        #expect(S.nearestArea(to: CGRect(x: 100, y: 100, width: 800, height: 600), in: both) == laptopArea)
+        // Center off to the right of everything, a sliver still on the external display.
+        #expect(S.nearestArea(to: CGRect(x: 3400, y: 100, width: 800, height: 600), in: both) == externalArea)
+        // Wholly off-screen, left of the laptop and far below: the laptop is nearest.
+        #expect(S.nearestArea(to: CGRect(x: -3000, y: 2000, width: 800, height: 600), in: both) == laptopArea)
+        // Above the external display.
+        #expect(S.nearestArea(to: CGRect(x: 2000, y: -2000, width: 800, height: 600), in: both) == externalArea)
+        #expect(S.nearestArea(to: CGRect(x: 0, y: 0, width: 10, height: 10), in: []) == nil)
+    }
+
+    @Test func fullScreenMinimizedAndHiddenWindowsAreNotRepaired() {
+        #expect(S.isRepairable(isMinimized: false, isHidden: false, spaces: [3], fullscreenSpaces: [7]))
+        #expect(!S.isRepairable(isMinimized: false, isHidden: false, spaces: [7], fullscreenSpaces: [7]))
+        #expect(!S.isRepairable(isMinimized: true, isHidden: false, spaces: [3], fullscreenSpaces: [7]))
+        #expect(!S.isRepairable(isMinimized: false, isHidden: true, spaces: [3], fullscreenSpaces: [7]))
+        #expect(S.isRepairable(isMinimized: false, isHidden: false, spaces: [], fullscreenSpaces: [7]))
+    }
+
+    @Test func healWaitsLongerWhenADisplayIsMissingOnReturn() {
+        let unchanged = S.healDelays(after: .returned(displayMissing: false))
+        let missing = S.healDelays(after: .returned(displayMissing: true))
+        #expect(missing[0] > unchanged[0])
+        // Longer than the wake settle of the display-change coalescer would be pointless to undercut.
+        #expect(missing[0] >= DisplayChangeCoalescer.wakeSettle)
+        for delays in [unchanged, missing, S.healDelays(after: .launch), S.healDelays(after: .displayChange)] {
+            #expect(delays.count >= 2, "apps that are still thawing need a later pass")
+            #expect(delays == delays.sorted())
+        }
+    }
 }

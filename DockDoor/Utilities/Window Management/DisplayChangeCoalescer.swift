@@ -44,7 +44,9 @@ struct DisplayChangeCoalescer {
     static let hardCap: TimeInterval = 20
     static let quiescenceLadder: [TimeInterval] = [1.5, 3.5, 8]
     static let cooldown: TimeInterval = 3
-    static let wakeSettle: TimeInterval = 5
+    /// A monitor that was on before sleep often re-attaches several seconds
+    /// after the wake; acting before it does moves windows twice.
+    static let wakeSettle: TimeInterval = 12
 
     private(set) var phase: Phase = .idle
     private(set) var lastActed: Signature
