@@ -66,9 +66,14 @@ jobs:
             grep -E 'error:|✘|✔ Suite|Suite .* (passed|failed)|Test run with|Test Suite .* (passed|failed)|Executed [0-9]+ tests|recorded an issue|\*\* TEST ' || true
           grep -q '\*\* TEST SUCCEEDED \*\*' test.log
 
+      - name: Crash reports
+        if: failure()
+        run: sleep 20 && .github/fork-ci/crash-reports.py
+
       # Exploratory until the hosted image is known to grant Accessibility to
       # what the job starts: reported, but not yet allowed to fail the run.
       - name: End-to-end checks
+        if: always()
         continue-on-error: true
         run: .github/fork-ci/integration.sh build/ci.noindex/Build/Products/Debug/DockDoor.app
 
