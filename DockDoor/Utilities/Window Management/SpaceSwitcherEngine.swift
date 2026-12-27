@@ -52,7 +52,14 @@ enum SpaceSwitcherEngine {
     /// enumerated windows are looked up).
     private static let learnedStore = Defaults.Key<Data>("spaceSwitcherLearnedSpaces", default: Data())
 
-    @MainActor private static var learnedSpaces: [CGWindowID: Set<CGSSpaceID>] = (try? JSONDecoder().decode([CGWindowID: Set<CGSSpaceID>].self, from: Defaults[learnedStore])) ?? [:]
+    private static let learnedSessionStore = Defaults.Key<String>("spaceSwitcherLearnedSpacesSession", default: "")
+
+    /// Window IDs start over with each login: entries from an earlier
+    /// session would attach to whichever windows now carry those numbers.
+    @MainActor private static var learnedSpaces: [CGWindowID: Set<CGSSpaceID>] = {
+        guard Defaults[learnedSessionStore] == DisplayLayoutStore.currentSessionToken() else { return [:] }
+        return (try? JSONDecoder().decode([CGWindowID: Set<CGSSpaceID>].self, from: Defaults[learnedStore])) ?? [:]
+    }()
 
     @MainActor private static var learnedDirty = false
 
@@ -61,6 +68,7 @@ enum SpaceSwitcherEngine {
         learnedDirty = false
         if let data = try? JSONEncoder().encode(learnedSpaces) {
             Defaults[learnedStore] = data
+            Defaults[learnedSessionStore] = DisplayLayoutStore.currentSessionToken()
         }
     }
 

@@ -14,6 +14,8 @@ final class DisplayReconfigurationObserver {
     var signatureProvider: () -> DisplayChangeCoalescer.Signature
     var busyProvider: () -> Bool = { false }
     var onCapturePreChange: () -> Void = {}
+    /// The user is about to be away (sleep, displays off, lock); runs before the coalescer hears of it
+    var onWillLeave: () -> Void = {}
     /// Must call `finishAction()` when done (possibly after awaiting)
     var onAct: (Change) -> Void = { _ in }
     var onIdle: () -> Void = {}
@@ -43,7 +45,10 @@ final class DisplayReconfigurationObserver {
             case .activeSpaceChanged, .spacesMovedDisplay: nil
             }
             if let mapped {
-                MainActor.assumeIsolated { self.handle(mapped) }
+                MainActor.assumeIsolated {
+                    if mapped == .willSleep { self.onWillLeave() }
+                    self.handle(mapped)
+                }
             }
         }
     }

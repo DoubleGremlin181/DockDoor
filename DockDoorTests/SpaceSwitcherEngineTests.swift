@@ -62,3 +62,15 @@ struct ThumbnailDiffTests {
         #expect(SpaceSwitchingCoordinator.thumbnailsDiffer(solid(0.5), solid(0.5, width: 36, height: 64)))
     }
 }
+
+struct SpaceSwitcherCyclingTests {
+    @Test func wrappingHoldsForAnyDistanceInEitherDirection() {
+        #expect(SpaceSwitcherState.wrapped(3, count: 3) == 0)
+        #expect(SpaceSwitcherState.wrapped(-1, count: 3) == 2)
+        // Several backward presses queued while previews load, on two Spaces.
+        #expect(SpaceSwitcherState.wrapped(0 - 4, count: 2) == 0)
+        #expect(SpaceSwitcherState.wrapped(1 - 5, count: 2) == 0)
+        #expect(SpaceSwitcherState.wrapped(-7, count: 3) == 2)
+        #expect(SpaceSwitcherState.wrapped(7, count: 3) == 1)
+    }
+}

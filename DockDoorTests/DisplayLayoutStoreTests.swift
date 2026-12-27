@@ -4,14 +4,25 @@ import Foundation
 import Testing
 
 struct DisplayLayoutStoreTests {
-    private func record(_ key: String, updatedAt: Date = Date(), spaces: [CGSSpaceID] = [9, 10]) -> DisplaySpacesRecord {
+    private func record(_ key: String, updatedAt: Date = Date(), spaces: [CGSSpaceID] = [9, 10], session: String = "s") -> DisplaySpacesRecord {
         let identity = DisplayIdentity(key: key, uuid: key, isBuiltin: false, vendor: 1, model: 2, serial: 3, localizedName: "LG", pointSize: CGSize(width: 1920, height: 1080))
         return DisplaySpacesRecord(
             identity: identity,
             spaces: spaces.enumerated().map { SpaceRecord(uuid: "u\($1)", id: $1, index: $0, isFullscreen: false, wasCurrent: $0 == 0) },
             updatedAt: updatedAt,
-            sessionToken: "s"
+            sessionToken: session
         )
+    }
+
+    /// Same desktops after a restart: the record must take the new session's
+    /// token, or a display unplugged in this session would be planned with
+    /// window IDs marked as belonging to the last one and never restored.
+    @Test func sameDesktopsInANewLoginSessionReplaceTheRecord() {
+        var store = DisplayLayoutStore()
+        store.note(record("LG", session: "login:1"))
+        #expect(!store.note(record("LG", session: "login:1")))
+        #expect(store.note(record("LG", session: "login:2")))
+        #expect(store.displays["LG"]?.sessionToken == "login:2")
     }
 
     @Test func jsonRoundTrip() throws {
