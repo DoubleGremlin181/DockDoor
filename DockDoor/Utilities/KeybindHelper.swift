@@ -783,7 +783,7 @@ class KeybindHelper: ToggleableFeature {
                 }
             }
 
-            tapEvents.submit { [weak self] in
+            enqueueTapEvent(legacyHops: 1) { [weak self] in
                 await self?.handleModifierEvent(currentSwitcherModifierIsPressed: effectiveSwitcherModifierIsPressed, currentShiftState: currentShiftState)
             }
 
@@ -799,7 +799,7 @@ class KeybindHelper: ToggleableFeature {
                     }
                 }
 
-                tapEvents.submit { [weak self] in
+                enqueueTapEvent(legacyHops: 1) { [weak self] in
                     self?.handleSpaceModifierEvent(isPressed: spaceModifierIsPressed)
                 }
             }
@@ -829,7 +829,7 @@ class KeybindHelper: ToggleableFeature {
                keyCode == Int64(backwardKeyCode),
                previewCoordinator.windowSwitcherCoordinator.windowSwitcherActive
             {
-                tapEvents.submit { [weak self] in
+                enqueueTapEvent(legacyHops: 1) { [weak self] in
                     guard let self else { return }
                     await handleModifierEvent(
                         currentSwitcherModifierIsPressed: isSwitcherModifierKeyPressed,
@@ -1065,7 +1065,7 @@ class KeybindHelper: ToggleableFeature {
             if Self.eventFlagForKeyCode(backwardKeyCode) == nil,
                event.getIntegerValueField(.keyboardEventKeycode) == Int64(backwardKeyCode)
             {
-                tapEvents.submit { [weak self] in
+                enqueueTapEvent(legacyHops: 1) { [weak self] in
                     self?.isShiftKeyPressedGeneral = false
                     self?.cancelHeldKeyRepeatTask()
                 }
@@ -1711,13 +1711,39 @@ class KeybindHelper: ToggleableFeature {
     }
 
     private func dispatchHeldKeyAction(_ actionTask: @escaping () async -> Void) {
-        tapEvents.submit { [weak self] in
+        enqueueTapEvent(legacyHops: 3) { [weak self] in
             guard let self else { return }
             heldKeyRepeatTask?.cancel()
             heldKeyRepeatTask = nil
             await actionTask()
         }
     }
+
+    /// Hands work for an event to the main actor in the order the tap saw the events.
+    private func enqueueTapEvent(legacyHops: Int, _ job: @escaping OrderedMainActorQueue.Job) {
+        #if DEBUG
+            // Test-only: the uneven hop counts the ordered queue replaced
+            // (a key action took three, a modifier change one), so the
+            // end-to-end check can show that it catches the misordering.
+            if UserDefaults.standard.bool(forKey: "debugLegacyTapOrdering") {
+                Self.hop(legacyHops, job)
+                return
+            }
+        #endif
+        tapEvents.submit(job)
+    }
+
+    #if DEBUG
+        private static func hop(_ remaining: Int, _ job: @escaping OrderedMainActorQueue.Job) {
+            Task { @MainActor in
+                if remaining <= 1 {
+                    await job()
+                } else {
+                    hop(remaining - 1, job)
+                }
+            }
+        }
+    #endif
 
     // MARK: - Cmd+Tab search conversion
 

@@ -170,6 +170,32 @@ func switcherScenario() {
     let third = front()
     check(third != before && third != (before == a ? b : a), "front is \(third), neither \(a) nor \(b)")
     check(diagnostics()["previewVisible"] as? Bool == false, "switcher closed afterwards")
+
+    // Not a pass/fail check: with the old, uneven hand-off to the main thread
+    // switched back on, the same stalled press should show the failure the
+    // ordered queue fixes. That it does is what makes the checks above mean something.
+    print("-- for comparison: the old event hand-off, same stalled press")
+    notify("setDefault", "debugLegacyTapOrdering=true")
+    pause(0.5)
+    var misbehaved = 0
+    let rounds = 6
+    for _ in 1 ... rounds {
+        let before = front()
+        notify("stallMain", "0.4")
+        pause(0.05)
+        chord(hold: 0.02)
+        pause(1.2)
+        let after = diagnostics()
+        let stuck = after["switcherSessionActive"] as? Bool == true || after["previewVisible"] as? Bool == true
+        if stuck || front() == before { misbehaved += 1 }
+        if stuck {
+            key(53, down: true, flags: [])
+            key(53, down: false, flags: [])
+            pause(0.5)
+        }
+    }
+    notify("setDefault", "debugLegacyTapOrdering=false")
+    print("  info  old hand-off: \(misbehaved) of \(rounds) stalled presses left the switcher open or did not switch")
 }
 
 /// With a display attached and detached behind an injected lock, the frame
