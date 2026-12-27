@@ -15,6 +15,104 @@ struct UserKeyBind: Codable, Equatable, Defaults.Serializable {
     var modifierFlags: Int
 }
 
+struct AlternateKeybind: Codable, Defaults.Serializable, Identifiable, Equatable {
+    var id = UUID()
+    var keyCode: UInt16 = 0
+    var modifierFlags: Int = 0
+    var mode: SwitcherInvocationMode = .activeAppOnly
+
+    func resolved(primaryModifierFlags: Int) -> UserKeyBind? {
+        guard keyCode != 0 else { return nil }
+        return UserKeyBind(keyCode: keyCode, modifierFlags: modifierFlags == 0 ? primaryModifierFlags : modifierFlags)
+    }
+
+    static var first: AlternateKeybind {
+        get {
+            AlternateKeybind(
+                keyCode: Defaults[.alternateKeybindKey],
+                modifierFlags: Defaults[.alternateKeybindModifierFlags],
+                mode: Defaults[.alternateKeybindMode]
+            )
+        }
+        set {
+            Defaults[.alternateKeybindKey] = newValue.keyCode
+            Defaults[.alternateKeybindModifierFlags] = newValue.modifierFlags
+            Defaults[.alternateKeybindMode] = newValue.mode
+        }
+    }
+
+    static var all: [AlternateKeybind] {
+        [first] + Defaults[.additionalAlternateKeybinds]
+    }
+}
+
+enum ShortcutModifier: CaseIterable, Identifiable {
+    case control
+    case option
+    case command
+
+    var id: Self { self }
+
+    init?(keyCode: UInt16) {
+        switch Int(keyCode) {
+        case kVK_Control, kVK_RightControl: self = .control
+        case kVK_Option, kVK_RightOption: self = .option
+        case kVK_Command, kVK_RightCommand: self = .command
+        default: return nil
+        }
+    }
+
+    var mask: Int {
+        switch self {
+        case .control: Defaults[.Int64maskControl]
+        case .option: Defaults[.Int64maskAlternate]
+        case .command: Defaults[.Int64maskCommand]
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .control: "⌃"
+        case .option: "⌥"
+        case .command: "⌘"
+        }
+    }
+
+    var localizedName: String {
+        switch self {
+        case .control: String(localized: "Control")
+        case .option: String(localized: "Option")
+        case .command: String(localized: "Command")
+        }
+    }
+
+    private var eventFlag: CGEventFlags {
+        switch self {
+        case .control: .maskControl
+        case .option: .maskAlternate
+        case .command: .maskCommand
+        }
+    }
+
+    func isContained(in modifierFlags: Int) -> Bool {
+        modifierFlags & Int(eventFlag.rawValue) != 0
+    }
+
+    static func contained(in modifierFlags: Int) -> [ShortcutModifier] {
+        allCases.filter { $0.isContained(in: modifierFlags) }
+    }
+
+    static func modifierFlags(for modifiers: [ShortcutModifier]) -> Int {
+        modifiers.reduce(0) { $0 | $1.mask }
+    }
+
+    func turns(_ shortcut: UserKeyBind, into other: UserKeyBind) -> Bool {
+        guard shortcut.keyCode != 0, shortcut.keyCode == other.keyCode, !isContained(in: shortcut.modifierFlags) else { return false }
+        let shortcutModifiers = Set(Self.contained(in: shortcut.modifierFlags))
+        return Set(Self.contained(in: other.modifierFlags)) == shortcutModifiers.union([self])
+    }
+}
+
 private class WindowSwitchingCoordinator {
     private var isProcessingSwitcher = false
     private var uiRenderingTask: Task<Void, Never>?
@@ -22,6 +120,7 @@ private class WindowSwitchingCoordinator {
     private var currentSessionId = UUID()
     /// When true, initialization should complete but immediately select the window instead of showing UI
     private var shouldSelectImmediately = false
+    var trackpadOpenedCurrentSession = false
 
     private static var lastUpdateAllWindowsTime: Date?
     private static let updateAllWindowsThrottleInterval: TimeInterval = 5.0
@@ -31,7 +130,8 @@ private class WindowSwitchingCoordinator {
         previewCoordinator: SharedPreviewWindowCoordinator,
         isModifierPressed: Bool,
         isShiftPressed: Bool,
-        mode: SwitcherInvocationMode = .allWindows
+        mode: SwitcherInvocationMode = .allWindows,
+        opensBackward: Bool = false
     ) async {
         guard !isProcessingSwitcher else { return }
         isProcessingSwitcher = true
@@ -41,17 +141,22 @@ private class WindowSwitchingCoordinator {
 
         if coordinator.isKeybindSessionActive {
             coordinator.hasMovedSinceOpen = false
-            coordinator.initialHoverLocation = nil
+            coordinator.initialHoverLocation = NSEvent.mouseLocation
 
             if isShiftPressed {
                 coordinator.cycleBackward()
             } else {
                 coordinator.cycleForward()
             }
+
+            if isModifierPressed {
+                skipOpenDelay()
+            }
         } else if isModifierPressed {
             await initializeWindowSwitching(
                 previewCoordinator: previewCoordinator,
-                mode: mode
+                mode: mode,
+                opensBackward: opensBackward
             )
         }
     }
@@ -59,7 +164,8 @@ private class WindowSwitchingCoordinator {
     @MainActor
     private func initializeWindowSwitching(
         previewCoordinator: SharedPreviewWindowCoordinator,
-        mode: SwitcherInvocationMode = .allWindows
+        mode: SwitcherInvocationMode = .allWindows,
+        opensBackward: Bool = false
     ) async {
         // Reset the immediate-select flag at start of initialization
         shouldSelectImmediately = false
@@ -72,6 +178,16 @@ private class WindowSwitchingCoordinator {
         let dockPosition = DockUtils.getDockPosition()
 
         var windows = buildSwitcherWindows(mode: mode)
+        if windows.isEmpty, mode == .minimizedOrHiddenOnly {
+            scheduleWindowRefresh(
+                previewCoordinator: previewCoordinator,
+                mode: mode,
+                dockPosition: dockPosition,
+                targetScreen: targetScreen,
+                sessionId: sessionId
+            )
+            return
+        }
         if windows.isEmpty {
             // Empty cache: discover in the background and open as soon as the first windows land.
             startBackgroundRefresh(
@@ -92,7 +208,16 @@ private class WindowSwitchingCoordinator {
         guard !windows.isEmpty else { return }
 
         let coordinator = previewCoordinator.windowSwitcherCoordinator
-        coordinator.initializeForWindowSwitcher(with: windows, dockPosition: dockPosition, bestGuessMonitor: targetScreen)
+        if Defaults[.windowSwitcherOpenDelay] > 0, previewCoordinator.isVisible, !coordinator.windowSwitcherActive {
+            previewCoordinator.hideWindow()
+        }
+        coordinator.initializeForWindowSwitcher(
+            with: windows,
+            dockPosition: dockPosition,
+            bestGuessMonitor: targetScreen,
+            startsOnLastWindow: opensBackward,
+            includesActiveWindow: mode != .minimizedOrHiddenOnly && !mode.excludesActiveApp()
+        )
         coordinator.activateKeybindSession()
 
         // If modifier was released during initialization, immediately select and exit
@@ -112,8 +237,9 @@ private class WindowSwitchingCoordinator {
 
         uiRenderingTask?.cancel()
         uiRenderingTask = Task { @MainActor in
-            if !Defaults[.instantWindowSwitcher] {
-                try? await Task.sleep(nanoseconds: 100_000_000)
+            let delay = Defaults[.windowSwitcherOpenDelay]
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
             await renderWindowSwitcherUI(
                 previewCoordinator: previewCoordinator,
@@ -127,8 +253,19 @@ private class WindowSwitchingCoordinator {
     }
 
     @MainActor
-    private func buildSwitcherWindows(mode: SwitcherInvocationMode) -> [WindowInfo] {
-        var windows = WindowUtil.getAllWindowsOfAllApps()
+    private func skipOpenDelay() {
+        uiRenderingTask?.cancel()
+    }
+
+    @MainActor
+    fileprivate func buildSwitcherWindows(mode: SwitcherInvocationMode) -> [WindowInfo] {
+        if mode == .minimizedOrHiddenOnly {
+            let windows = WindowUtil.getAllWindowsIgnoringSwitcherFilters().filter { $0.isMinimized || $0.isHidden }
+            return WindowUtil.groupWindowsByApp(WindowUtil.collapseNativeTabsIfNeeded(windows))
+        }
+
+        let excludesActiveApp = mode.excludesActiveApp()
+        var windows = WindowUtil.getAllWindowsOfAllApps(limitedToFrontmostApp: Defaults[.limitSwitcherToFrontmostApp] && !excludesActiveApp)
         let windowsForWindowlessDetection = windows
 
         let filterBySpace = (mode == .currentSpaceOnly || mode == .activeAppCurrentSpace)
@@ -144,6 +281,8 @@ private class WindowSwitchingCoordinator {
         let filterByApp = isActiveAppMode(mode)
         if filterByApp {
             windows = WindowUtil.getWindowsForFrontmostApp(from: windows)
+        } else if excludesActiveApp {
+            windows = WindowUtil.getWindowsExcludingFrontmostApp(from: windows)
         }
 
         if !Defaults[.includeHiddenWindowsInSwitcher] {
@@ -157,7 +296,8 @@ private class WindowSwitchingCoordinator {
         }
 
         if !filterByApp, Defaults[.showWindowlessAppsInSwitcher] {
-            windows.append(contentsOf: WindowUtil.getWindowlessRunningApps(existingWindows: windowsForWindowlessDetection))
+            let windowlessApps = WindowUtil.getWindowlessRunningApps(existingWindows: windowsForWindowlessDetection)
+            windows.append(contentsOf: excludesActiveApp ? WindowUtil.getWindowsExcludingFrontmostApp(from: windowlessApps) : windowlessApps)
         }
 
         return windows
@@ -323,7 +463,7 @@ private class WindowSwitchingCoordinator {
         )
     }
 
-    private func getTargetScreenForSwitcher() -> NSScreen {
+    fileprivate func getTargetScreenForSwitcher() -> NSScreen {
         // .screenWithLastActiveWindow is deferred: showWindow resolves it via
         // its nil-location path, so only the pinned screen is resolved here.
         SwitcherScreenPlacement.resolve(
@@ -371,7 +511,7 @@ private class WindowSwitchingCoordinator {
     }
 }
 
-class KeybindHelper {
+class KeybindHelper: ToggleableFeature {
     private let previewCoordinator: SharedPreviewWindowCoordinator
     private let windowSwitchingCoordinator = WindowSwitchingCoordinator()
     private let spaceSwitchingCoordinator = SpaceSwitchingCoordinator()
@@ -386,6 +526,9 @@ class KeybindHelper {
     private var hasProcessedModifierRelease: Bool = false
     private var preventSwitcherHideOnRelease: Bool = false
     private var heldKeyRepeatTask: Task<Void, Never>?
+    private var windowStashedByShortcut: WindowInfo?
+    private var nativeSelectionSyncDebounce: DispatchWorkItem?
+    private var secureInputWatchTimer: Timer?
 
     /// Track the invocation mode for alternate keybinds
     private var currentInvocationMode: SwitcherInvocationMode = .allWindows
@@ -403,6 +546,7 @@ class KeybindHelper {
     private var runLoopSource: CFRunLoopSource?
     private var monitorTimer: Timer?
     private var unmanagedEventTapUserInfo: Unmanaged<KeybindHelperUserInfo>?
+    private var trackpadSwipeTrigger: TrackpadSwipeTrigger?
 
     init(previewCoordinator: SharedPreviewWindowCoordinator) {
         self.previewCoordinator = previewCoordinator
@@ -414,6 +558,27 @@ class KeybindHelper {
         }
         setupEventTap()
         startMonitoring()
+        updateTrackpadSwipe()
+    }
+
+    func updateTrackpadSwipe() {
+        let isEnabled = Defaults[.enableWindowSwitcher] && Defaults[.enableTrackpadSwitcherSwipe]
+        if isEnabled, trackpadSwipeTrigger == nil {
+            trackpadSwipeTrigger = TrackpadSwipeTrigger { [weak self] event in
+                self?.handleTrackpadSwipe(event)
+            }
+        } else if !isEnabled {
+            trackpadSwipeTrigger?.stop()
+            trackpadSwipeTrigger = nil
+        }
+    }
+
+    func stop() {
+        cleanup()
+        secureInputWatchTimer?.invalidate()
+        trackpadSwipeTrigger?.stop()
+        trackpadSwipeTrigger = nil
+        EventTapThread.shared.releaseAfterPendingCallbacks(self)
     }
 
     func reset() {
@@ -421,6 +586,7 @@ class KeybindHelper {
         resetState()
         setupEventTap()
         startMonitoring()
+        trackpadSwipeTrigger?.reset()
     }
 
     func recover() {
@@ -525,19 +691,18 @@ class KeybindHelper {
 
     private func removeEventTap() {
         if let eventTap {
-            CGEvent.tapEnable(tap: eventTap, enable: false)
-            if let runLoopSource {
-                EventTapThread.shared.remove(runLoopSource)
-            }
-            CFMachPortInvalidate(eventTap)
+            let userInfo = unmanagedEventTapUserInfo
+            EventTapThread.shared.remove(eventTap, source: runLoopSource) { userInfo?.release() }
         }
-        unmanagedEventTapUserInfo?.release()
         unmanagedEventTapUserInfo = nil
         eventTap = nil
         runLoopSource = nil
     }
 
     private func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput, DockObserver.isCmdTabSearchSession {
+            DispatchQueue.main.async { DockObserver.activeInstance?.endCmdTabSearchSession(keepSwallowingKeys: true) }
+        }
         if let passthrough = reEnableIfNeeded(tap: eventTap, type: type, event: event) {
             return passthrough
         }
@@ -550,12 +715,15 @@ class KeybindHelper {
             // Track Command up/down explicitly for Cmd+Tab fallback behavior
             let cmdNowDown = event.flags.contains(.maskCommand)
             if isCommandKeyCurrentlyDown, !cmdNowDown {
-                DispatchQueue.main.async { DockObserver.activeInstance?.teardownCmdTabObserver() }
-
-                if Defaults[.enableCmdTabEnhancements], lastCmdTabObservedActive {
-                    let actionAlreadyHandled = cmdTabActionPerformed
-                    let wasVisible = previewCoordinator.tapSnapshot.isVisible
-                    Task { @MainActor in
+                let observedCmdTab = Defaults[.enableCmdTabEnhancements] && lastCmdTabObservedActive
+                let actionAlreadyHandled = cmdTabActionPerformed
+                let wasVisible = previewCoordinator.tapSnapshot.isVisible
+                let nativeSessionGeneration = DockObserver.cmdTabNativeSessionGeneration
+                Task { @MainActor in
+                    guard nativeSessionGeneration == DockObserver.cmdTabNativeSessionGeneration else { return }
+                    DockObserver.activeInstance?.applyNativeSelectionToSearchPanel()
+                    self.flushNativeSelectionSync()
+                    if observedCmdTab {
                         if actionAlreadyHandled {
                             self.previewCoordinator.hideWindow()
                         } else if wasVisible, self.previewCoordinator.windowSwitcherCoordinator.currIndex >= 0 {
@@ -565,6 +733,7 @@ class KeybindHelper {
                         }
                         self.windowSwitchingCoordinator.cancelSwitching(previewCoordinator: self.previewCoordinator)
                     }
+                    DockObserver.activeInstance?.teardownCmdTabObserver()
                 }
                 lastCmdTabObservedActive = false
                 cmdTabActionPerformed = false
@@ -636,6 +805,14 @@ class KeybindHelper {
                 return nil
             }
 
+            if !shouldRouteCmdTabToWindowSwitcher, isSystemCmdTabOverDockPreview(keyCode: keyCode, flags: flags) {
+                DispatchQueue.main.async {
+                    self.previewCoordinator.hideWindow()
+                    DockObserver.activeInstance?.startCmdTabPolling()
+                }
+                return Unmanaged.passUnretained(event)
+            }
+
             // Detect Cmd+Tab press to start on-demand polling for the switcher
             if Defaults[.enableCmdTabEnhancements],
                keyCode == Int64(kVK_Tab),
@@ -653,10 +830,34 @@ class KeybindHelper {
                 cmdTabActionPerformed = false
             } else if DockObserver.isCmdTabSwitcherActive {
                 lastCmdTabObservedActive = true
+                let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+                if !DockObserver.isCmdTabSearchSession, keyCode == Int64(Defaults[.searchTriggerKey]),
+                   canBeginCmdTabSearch(), !previewCoordinator.tapSnapshot.isSearchFocused
+                {
+                    DockObserver.isCmdTabSearchSession = true
+                    Task { @MainActor in
+                        self.convertCmdTabOverlayToSearch()
+                    }
+                    return nil
+                }
+                if DockObserver.isCmdTabSearchSession {
+                    switch CmdTabSessionKey.disposition(forKeyCode: keyCode) {
+                    case .escape:
+                        DispatchQueue.main.async { DockObserver.activeInstance?.endCmdTabSearchSession() }
+                    case .passToSystem:
+                        return Unmanaged.passUnretained(event)
+                    case .consume:
+                        let (_, actionTask) = determineActionForKeyDown(event: event)
+                        if let actionTask {
+                            dispatchHeldKeyAction(actionTask)
+                        }
+                        return nil
+                    }
+                }
+
                 if Defaults[.enableCmdTabEnhancements],
                    previewCoordinator.tapSnapshot.isVisible
                 {
-                    let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
                     let hasSelection = previewCoordinator.windowSwitcherCoordinator.currIndex >= 0
                     let flags = event.flags
                     switch keyCode {
@@ -774,14 +975,8 @@ class KeybindHelper {
                 return Unmanaged.passUnretained(event)
             }
             let (shouldConsume, actionTask) = determineActionForKeyDown(event: event)
-            if let task = actionTask {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    heldKeyRepeatTask?.cancel()
-                    heldKeyRepeatTask = Task { @MainActor in
-                        await task()
-                    }
-                }
+            if let actionTask {
+                dispatchHeldKeyAction(actionTask)
             }
             if shouldConsume { return nil }
 
@@ -858,11 +1053,11 @@ class KeybindHelper {
         }
     }
 
-    private func alternateKeybind() -> UserKeyBind? {
-        let key = Defaults[.alternateKeybindKey]
-        guard key != 0 else { return nil }
-        let modifiers = Defaults[.alternateKeybindModifierFlags]
-        return UserKeyBind(keyCode: key, modifierFlags: modifiers == 0 ? Defaults[.UserKeybind].modifierFlags : modifiers)
+    private func alternateKeybinds() -> [(keybind: UserKeyBind, mode: SwitcherInvocationMode)] {
+        let primaryModifierFlags = Defaults[.UserKeybind].modifierFlags
+        return AlternateKeybind.all.compactMap { alternate in
+            alternate.resolved(primaryModifierFlags: primaryModifierFlags).map { ($0, alternate.mode) }
+        }
     }
 
     private func sessionKeybind() -> UserKeyBind {
@@ -874,11 +1069,21 @@ class KeybindHelper {
         switcherSessionActive = true
     }
 
+    private var backwardOpeningFlag: CGEventFlags? {
+        guard Defaults[.useClassicWindowOrdering], Defaults[.startOnLastWindowWhenOpeningBackward] else { return nil }
+        return Self.eventFlagForKeyCode(Defaults[.switcherBackwardKeyCode])
+    }
+
+    private func shouldOpenBackward(with keybind: UserKeyBind, flags: CGEventFlags) -> Bool {
+        guard let backwardFlag = backwardOpeningFlag else { return false }
+        return flags.contains(backwardFlag) && keybind.modifierFlags & Int(backwardFlag.rawValue) == 0
+    }
+
     /// True when a DockDoor switcher (Window or Space) owns the Cmd+Tab chord in `flags`,
     /// so the system app switcher must not be observed or deferred to for this event.
     private func isCmdTabWindowSwitcherKeybind(keyCode: Int64, flags: CGEventFlags) -> Bool {
         guard keyCode == Int64(kVK_Tab), flags.contains(.maskCommand) else { return false }
-        if let keybind = cmdTabKeybind(), Self.modifierFlagsMatch(keybind.modifierFlags, flags: flags) {
+        if tabKeybinds().contains(where: { Self.modifierFlagsMatch($0.modifierFlags, flags: flags) }) {
             return true
         }
         let spaceKeybind = Defaults[.spaceSwitcherKeybind]
@@ -896,15 +1101,27 @@ class KeybindHelper {
         return (bind.modifierFlags & Int(flag.rawValue)) != 0 ? nil : flag
     }
 
-    private func usesCmdTabWindowSwitcherKeybind() -> Bool {
-        cmdTabKeybind() != nil
+    private func isSystemCmdTabOverDockPreview(keyCode: Int64, flags: CGEventFlags) -> Bool {
+        keyCode == Int64(kVK_Tab)
+            && Self.modifierFlagsMatch(Int(CGEventFlags.maskCommand.rawValue), flags: flags)
+            && previewCoordinator.tapSnapshot.isVisible
+            && !isWindowSwitcherOpen
+            && !DockObserver.isCmdTabSwitcherActive
+            && !DockObserver.isCmdTabSearchSession
     }
 
-    private func cmdTabKeybind() -> UserKeyBind? {
-        guard Defaults[.enableWindowSwitcher] else { return nil }
-        return [Defaults[.UserKeybind], alternateKeybind()].compactMap { $0 }.first {
-            $0.keyCode == UInt16(kVK_Tab) && ($0.modifierFlags & Int(CGEventFlags.maskCommand.rawValue)) != 0
-        }
+    private var isWindowSwitcherOpen: Bool {
+        previewCoordinator.windowSwitcherCoordinator.windowSwitcherActive
+            || windowSwitchingCoordinator.isActive(previewCoordinator: previewCoordinator)
+    }
+
+    private func usesCmdTabWindowSwitcherKeybind() -> Bool {
+        tabKeybinds().contains { Self.modifierFlagsMatch($0.modifierFlags, flags: .maskCommand) }
+    }
+
+    private func tabKeybinds() -> [UserKeyBind] {
+        guard Defaults[.enableWindowSwitcher] else { return [] }
+        return ([Defaults[.UserKeybind]] + alternateKeybinds().map(\.keybind)).filter { $0.keyCode == UInt16(kVK_Tab) }
     }
 
     private func usesCmdTabSpaceSwitcherKeybind() -> Bool {
@@ -1032,22 +1249,79 @@ class KeybindHelper {
             if oldSwitcherModifierState, !isSwitcherModifierKeyPressed, !hasProcessedModifierRelease {
                 hasProcessedModifierRelease = true
                 preventSwitcherHideOnRelease = false
+                selectOnSwitcherRelease()
+            }
+        }
+    }
 
-                windowSwitchingCoordinator.cancelPendingRender()
+    @MainActor
+    private func selectOnSwitcherRelease() {
+        windowSwitchingCoordinator.cancelPendingRender()
+        let stashedWindow = windowStashedByShortcut
+        windowStashedByShortcut = nil
 
-                Task { @MainActor in
-                    if self.previewCoordinator.isVisible, self.previewCoordinator.windowSwitcherCoordinator.windowSwitcherActive {
-                        self.previewCoordinator.selectAndBringToFrontCurrentWindow()
-                        self.windowSwitchingCoordinator.cancelSwitching(previewCoordinator: self.previewCoordinator)
-                    } else if let selectedWindow = self.windowSwitchingCoordinator.selectCurrentWindow(previewCoordinator: self.previewCoordinator) {
-                        selectedWindow.bringToFront()
-                        selectedWindow.warpMouseToCenterIfNeeded()
-                        if selectedWindow.isWindowlessApp, Defaults[.openNewWindowForWindowlessApps] {
-                            WindowUtil.activateAndOpenNewWindow(app: selectedWindow.app)
-                        }
-                        self.previewCoordinator.hideWindow()
+        Task { @MainActor in
+            if let stashedWindow,
+               let selectedWindow = self.previewCoordinator.windowSwitcherCoordinator.getCurrentWindow(),
+               selectedWindow.id == stashedWindow.id,
+               selectedWindow.app.processIdentifier == stashedWindow.app.processIdentifier,
+               selectedWindow.isMinimized || selectedWindow.isHidden
+            {
+                self.windowSwitchingCoordinator.cancelSwitching(previewCoordinator: self.previewCoordinator)
+                self.previewCoordinator.hideWindow()
+                return
+            }
+
+            if self.previewCoordinator.isVisible, self.previewCoordinator.windowSwitcherCoordinator.windowSwitcherActive {
+                self.previewCoordinator.selectAndBringToFrontCurrentWindow()
+                self.windowSwitchingCoordinator.cancelSwitching(previewCoordinator: self.previewCoordinator)
+            } else if let selectedWindow = self.windowSwitchingCoordinator.selectCurrentWindow(previewCoordinator: self.previewCoordinator) {
+                selectedWindow.bringToFront()
+                selectedWindow.warpMouseToCenterIfNeeded()
+                if selectedWindow.isWindowlessApp, Defaults[.openNewWindowForWindowlessApps] {
+                    WindowUtil.activateAndOpenNewWindow(app: selectedWindow.app)
+                }
+                self.previewCoordinator.hideWindow()
+            }
+        }
+    }
+
+    @MainActor
+    func handleGestureSwitcher(_ event: TrackpadSwipeEvent) {
+        handleTrackpadSwipe(event, requiresSwipeSetting: false)
+    }
+
+    @MainActor
+    private func handleTrackpadSwipe(_ event: TrackpadSwipeEvent, requiresSwipeSetting: Bool = true) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            switch event {
+            case .open, .cycleForward, .cycleBackward:
+                guard Defaults[.enableWindowSwitcher], !requiresSwipeSetting || Defaults[.enableTrackpadSwitcherSwipe] else { return }
+                if event == .open {
+                    guard !WindowUtil.shouldIgnoreKeybindForFrontmostApp() else { return }
+                    if !windowSwitchingCoordinator.isActive(previewCoordinator: previewCoordinator) {
+                        windowSwitchingCoordinator.trackpadOpenedCurrentSession = true
                     }
                 }
+                await windowSwitchingCoordinator.handleWindowSwitching(
+                    previewCoordinator: previewCoordinator,
+                    isModifierPressed: event == .open,
+                    isShiftPressed: event == .cycleBackward
+                )
+            case .release:
+                guard windowSwitchingCoordinator.trackpadOpenedCurrentSession else { return }
+                windowSwitchingCoordinator.trackpadOpenedCurrentSession = false
+                guard !Defaults[.preventSwitcherHide],
+                      !(Defaults[.focusSearchOnWindowSwitcherOpen] && Defaults[.enableWindowSwitcherSearch]),
+                      !previewCoordinator.isSearchWindowFocused
+                else { return }
+                selectOnSwitcherRelease()
+            case .cancel:
+                guard windowSwitchingCoordinator.trackpadOpenedCurrentSession else { return }
+                windowSwitchingCoordinator.trackpadOpenedCurrentSession = false
+                windowSwitchingCoordinator.cancelSwitching(previewCoordinator: previewCoordinator)
+                previewCoordinator.hideWindow()
             }
         }
     }
@@ -1056,16 +1330,27 @@ class KeybindHelper {
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         let flags = event.flags
         let keyBoardShortcutSaved: UserKeyBind = Defaults[.UserKeybind]
-        let alternateShortcut = alternateKeybind()
+        let alternateShortcuts = alternateKeybinds()
         let snapshot = previewCoordinator.tapSnapshot
         let previewIsCurrentlyVisible = snapshot.isVisible || switcherSessionActive
 
         let isDesiredModifierPressedNow = Self.modifierFlagsMatch(keyBoardShortcutSaved.modifierFlags, flags: flags)
-        let isExactSwitcherShortcutPressed = keyCode == keyBoardShortcutSaved.keyCode &&
+        var isExactSwitcherShortcutPressed = keyCode == keyBoardShortcutSaved.keyCode &&
             (isDesiredModifierPressedNow || keyBoardShortcutSaved.modifierFlags == 0)
-        let isAlternateShortcutPressed = alternateShortcut.map {
-            keyCode == $0.keyCode && Self.modifierFlagsMatch($0.modifierFlags, flags: flags)
-        } ?? false
+        var pressedAlternateShortcut = alternateShortcuts.first {
+            keyCode == $0.keybind.keyCode && Self.modifierFlagsMatch($0.keybind.modifierFlags, flags: flags)
+        }
+
+        if !previewIsCurrentlyVisible, !isExactSwitcherShortcutPressed, pressedAlternateShortcut == nil,
+           let backwardFlag = backwardOpeningFlag, backwardFlag != .maskShift, flags.contains(backwardFlag)
+        {
+            let flagsWithoutBackwardKey = flags.subtracting(backwardFlag)
+            isExactSwitcherShortcutPressed = keyCode == keyBoardShortcutSaved.keyCode &&
+                Self.modifierFlagsMatch(keyBoardShortcutSaved.modifierFlags, flags: flagsWithoutBackwardKey)
+            pressedAlternateShortcut = alternateShortcuts.first {
+                keyCode == $0.keybind.keyCode && Self.modifierFlagsMatch($0.keybind.modifierFlags, flags: flagsWithoutBackwardKey)
+            }
+        }
 
         // An open Space Switcher session owns the keyboard (Escape included)
         // before the Window Switcher's and hover preview's Escape handling.
@@ -1075,7 +1360,7 @@ class KeybindHelper {
             }
             // The Window Switcher's own chord takes over from an open (stay-open)
             // Space session; any other foreign chord passes through to the app.
-            guard isExactSwitcherShortcutPressed || isAlternateShortcutPressed else {
+            guard isExactSwitcherShortcutPressed || pressedAlternateShortcut != nil else {
                 return (false, nil)
             }
             spaceSwitcherSessionActive = false
@@ -1086,7 +1371,7 @@ class KeybindHelper {
         }
 
         if previewIsCurrentlyVisible || snapshot.fullPreviewFrame != nil,
-           keyCode == kVK_Escape, !isExactSwitcherShortcutPressed, !isAlternateShortcutPressed
+           keyCode == kVK_Escape, !isExactSwitcherShortcutPressed, pressedAlternateShortcut == nil
         {
             switcherSessionActive = false
             return (true, { @MainActor in
@@ -1098,11 +1383,21 @@ class KeybindHelper {
         }
 
         if previewIsCurrentlyVisible {
-            if flags.contains(.maskCommand), previewCoordinator.windowSwitcherCoordinator.currIndex >= 0 {
-                if let action = getActionForCmdShortcut(keyCode: keyCode) {
+            if isPreviewShortcutModifierHeld(flags), previewCoordinator.windowSwitcherCoordinator.currIndex >= 0,
+               !DockObserver.isCmdTabSearchSession
+            {
+                if let action = getActionForCmdShortcut(keyCode: keyCode)
+                    ?? switcherFallbackAction(keyCode: keyCode, flags: flags, isSearchFocused: snapshot.isSearchFocused)
+                {
+                    if action == .hide, event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
+                        return (true, nil)
+                    }
                     preventSwitcherHideOnRelease = true
                     return (true, { @MainActor in
                         let keepsSwitcherOpen = self.previewCoordinator.performActionOnCurrentWindow(action: action)
+                        self.windowStashedByShortcut = action == .minimize || action == .hide
+                            ? self.previewCoordinator.windowSwitcherCoordinator.getCurrentWindow()
+                            : nil
                         if !keepsSwitcherOpen || self.previewCoordinator.windowSwitcherCoordinator.windows.isEmpty {
                             self.switcherSessionActive = false
                             self.windowSwitchingCoordinator.cancelSwitching(previewCoordinator: self.previewCoordinator)
@@ -1161,25 +1456,29 @@ class KeybindHelper {
             guard Defaults[.enableWindowSwitcher] else { return (false, nil) }
             if WindowUtil.shouldIgnoreKeybindForFrontmostApp() { return (false, nil) }
             beginSwitcherSession(with: keyBoardShortcutSaved)
+            let opensBackward = shouldOpenBackward(with: keyBoardShortcutSaved, flags: flags)
             return (true, {
                 await self.handleKeybindActivation(
                     mode: .allWindows,
                     isModifierPressed: true,
-                    isShiftPressed: flags.contains(.maskShift)
+                    isShiftPressed: flags.contains(.maskShift) || opensBackward,
+                    opensBackward: opensBackward
                 )
             })
         }
 
-        if isAlternateShortcutPressed, let alternateShortcut {
+        if let pressedAlternateShortcut {
             guard Defaults[.enableWindowSwitcher] else { return (false, nil) }
             if WindowUtil.shouldIgnoreKeybindForFrontmostApp() { return (false, nil) }
-            beginSwitcherSession(with: alternateShortcut)
-            let mode = Defaults[.alternateKeybindMode]
+            beginSwitcherSession(with: pressedAlternateShortcut.keybind)
+            let mode = pressedAlternateShortcut.mode
+            let opensBackward = shouldOpenBackward(with: pressedAlternateShortcut.keybind, flags: flags)
             return (true, {
                 await self.handleKeybindActivation(
                     mode: mode,
                     isModifierPressed: true,
-                    isShiftPressed: flags.contains(.maskShift)
+                    isShiftPressed: flags.contains(.maskShift) || opensBackward,
+                    opensBackward: opensBackward
                 )
             })
         }
@@ -1230,7 +1529,8 @@ class KeybindHelper {
             case Int64(kVK_ANSI_H), Int64(kVK_ANSI_J), Int64(kVK_ANSI_K), Int64(kVK_ANSI_L):
                 if Defaults[.enableVimMotions],
                    !snapshot.isSearchFocused,
-                   allowsVimMotionNavigation(flags: flags, keyBoardShortcutSaved: sessionKeybind())
+                   allowsVimMotionNavigation(flags: flags, keyBoardShortcutSaved: sessionKeybind()),
+                   !DockObserver.isCmdTabSearchSession
                 {
                     let dir: ArrowDirection = switch keyCode {
                     case Int64(kVK_ANSI_H): .left
@@ -1257,8 +1557,9 @@ class KeybindHelper {
            keyCode == Int64(Defaults[.searchTriggerKey]),
            !snapshot.isSearchFocused
         {
+            let focusField = !DockObserver.isCmdTabSearchSession
             return (true, { @MainActor in
-                self.previewCoordinator.focusSearchWindow()
+                self.previewCoordinator.focusSearchWindow(focusField: focusField)
                 self.preventSwitcherHideOnRelease = true
             })
         }
@@ -1282,7 +1583,7 @@ class KeybindHelper {
                 })
             }
 
-            if !flags.contains(.maskCommand) {
+            if !flags.contains(.maskCommand) || DockObserver.isCmdTabSearchSession {
                 var length = 0
                 var buffer = [UniChar](repeating: 0, count: 4)
                 event.keyboardGetUnicodeString(maxStringLength: buffer.count, actualStringLength: &length, unicodeString: &buffer)
@@ -1312,8 +1613,8 @@ class KeybindHelper {
         {
             let retriggerMode: SwitcherInvocationMode? = if keyCode == keyBoardShortcutSaved.keyCode, keyBoardShortcutSaved.modifierFlags != 0 {
                 .allWindows
-            } else if let alternateShortcut, keyCode == alternateShortcut.keyCode, alternateShortcut.modifierFlags != 0 {
-                Defaults[.alternateKeybindMode]
+            } else if let alternate = alternateShortcuts.first(where: { keyCode == $0.keybind.keyCode && $0.keybind.modifierFlags != 0 }) {
+                alternate.mode
             } else {
                 nil
             }
@@ -1324,6 +1625,14 @@ class KeybindHelper {
         }
 
         return (false, nil)
+    }
+
+    private func isPreviewShortcutModifierHeld(_ flags: CGEventFlags) -> Bool {
+        if flags.contains(.maskCommand) { return true }
+        guard switcherSessionActive || previewCoordinator.windowSwitcherCoordinator.windowSwitcherActive else { return false }
+        let switcherModifiers = CGEventFlags(rawValue: UInt64(activeSessionKeybind.modifierFlags))
+            .intersection([.maskAlternate, .maskControl, .maskCommand])
+        return !switcherModifiers.isEmpty && flags.contains(switcherModifiers)
     }
 
     private func allowsVimMotionNavigation(flags: CGEventFlags, keyBoardShortcutSaved: UserKeyBind) -> Bool {
@@ -1370,13 +1679,132 @@ class KeybindHelper {
         }
     }
 
+    private func dispatchHeldKeyAction(_ actionTask: @escaping () async -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            heldKeyRepeatTask?.cancel()
+            heldKeyRepeatTask = Task { @MainActor in
+                await actionTask()
+            }
+        }
+    }
+
+    // MARK: - Cmd+Tab search conversion
+
+    private func canBeginCmdTabSearch() -> Bool {
+        DockObserver.isCmdTabSwitcherActive
+            && Defaults[.enableCmdTabEnhancements]
+            && Defaults[.enableWindowSwitcherSearch]
+            && !usesCmdTabWindowSwitcherKeybind()
+            && !IsSecureEventInputEnabled()
+    }
+
+    @MainActor
+    private func watchSecureInputDuringCmdTabSearch() {
+        secureInputWatchTimer?.invalidate()
+        secureInputWatchTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { timer in
+            guard DockObserver.isCmdTabSearchSession else {
+                timer.invalidate()
+                return
+            }
+            if IsSecureEventInputEnabled() {
+                timer.invalidate()
+                DockObserver.activeInstance?.endCmdTabSearchSession(keepSwallowingKeys: true)
+            }
+        }
+    }
+
+    @MainActor
+    func convertCmdTabOverlayToSearch() {
+        guard DockObserver.isCmdTabSearchSession else { return }
+        watchSecureInputDuringCmdTabSearch()
+        let coordinator = previewCoordinator.windowSwitcherCoordinator
+
+        DockObserver.activeInstance?.cmdTabSelection.markInSync(with: coordinator.getCurrentWindow()?.app.processIdentifier)
+
+        previewCoordinator.hideWindow()
+        previewCoordinator.prepareSearchWindow()
+
+        let windows = windowSwitchingCoordinator.buildSwitcherWindows(mode: .allWindows)
+        guard !windows.isEmpty else { return }
+
+        let strip = DockObserver.activeInstance?.cmdTabSwitcherFrame()
+        let screen = strip.flatMap { frame in
+            NSScreen.screens.first { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }
+        } ?? windowSwitchingCoordinator.getTargetScreenForSwitcher()
+
+        let visibleFrame = screen.visibleFrame
+        previewCoordinator.customOriginProvider = { CmdTabSearchLayout.origin(for: $0, in: visibleFrame) }
+        coordinator.panelHeightBudget = strip.map { CmdTabSearchLayout.heightBudget(in: visibleFrame, stripTop: $0.maxY) }
+
+        coordinator.onSelectedIndexChanged = nil
+        coordinator.setShowing(.windowSwitcher, toState: true)
+        coordinator.initializeForWindowSwitcher(
+            with: windows,
+            dockPosition: .cmdTab,
+            bestGuessMonitor: screen,
+            includesActiveWindow: !SwitcherInvocationMode.allWindows.excludesActiveApp()
+        )
+        coordinator.onSelectedIndexChanged = { [weak self] _ in
+            Task { @MainActor in
+                self?.syncNativeCmdTabSelection()
+            }
+        }
+
+        previewCoordinator.showWindow(
+            appName: "Window Switcher",
+            windows: windows,
+            mouseLocation: nil,
+            mouseScreen: screen,
+            dockItemElement: nil,
+            overrideDelay: true,
+            centeredHoverWindowState: .none,
+            onWindowTap: {
+                DockObserver.activeInstance?.hideWindowAndResetLastApp()
+            },
+            bundleIdentifier: nil,
+            bypassDockMouseValidation: true,
+            dockPositionOverride: .cmdTab,
+            initialIndex: coordinator.currIndex
+        )
+    }
+
+    @MainActor
+    func flushNativeSelectionSync() {
+        let pending = nativeSelectionSyncDebounce
+        nativeSelectionSyncDebounce = nil
+        guard let pending, !pending.isCancelled else { return }
+        pending.perform()
+        pending.cancel()
+    }
+
+    @MainActor
+    func syncNativeCmdTabSelection() {
+        nativeSelectionSyncDebounce?.cancel()
+        nativeSelectionSyncDebounce = nil
+        guard DockObserver.isCmdTabSearchSession else { return }
+        guard let app = previewCoordinator.windowSwitcherCoordinator.getCurrentWindow()?.app else { return }
+        let generation = DockObserver.activeInstance?.cmdTabSelection.userMoveGeneration
+        let item = DispatchWorkItem { [weak self] in
+            guard self != nil, DockObserver.isCmdTabSearchSession,
+                  DockObserver.activeInstance?.cmdTabSelection.userMoveGeneration == generation
+            else { return }
+            DockObserver.activeInstance?.selectCmdTabRow(for: app)
+        }
+        nativeSelectionSyncDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: item)
+    }
+
     @MainActor
     private func handleKeybindActivation(
         mode: SwitcherInvocationMode = .allWindows,
         isModifierPressed: Bool? = nil,
-        isShiftPressed: Bool? = nil
+        isShiftPressed: Bool? = nil,
+        opensBackward: Bool = false
     ) {
         guard Defaults[.enableWindowSwitcher] else { return }
+        windowSwitchingCoordinator.trackpadOpenedCurrentSession = false
+        windowStashedByShortcut = nil
         hasProcessedModifierRelease = false
         currentInvocationMode = mode
         let modifierPressedForActivation = isModifierPressed ?? isSwitcherModifierKeyPressed
@@ -1393,7 +1821,8 @@ class KeybindHelper {
                 previewCoordinator: previewCoordinator,
                 isModifierPressed: modifierPressedForActivation,
                 isShiftPressed: shiftPressedForActivation,
-                mode: mode
+                mode: mode,
+                opensBackward: opensBackward
             )
         }
     }
@@ -1529,6 +1958,33 @@ class KeybindHelper {
             return action != .none ? action : nil
         default:
             return nil
+        }
+    }
+
+    private func switcherFallbackAction(keyCode: Int64, flags: CGEventFlags, isSearchFocused: Bool) -> WindowAction? {
+        guard isWindowSwitcherOpen, !isSearchFocused || flags.contains(.maskCommand) else { return nil }
+        let assignedKeyCodes = [
+            Defaults[.cmdShortcut1Key],
+            Defaults[.cmdShortcut2Key],
+            Defaults[.cmdShortcut3Key],
+            Defaults[.windowSwitcherSelectionKeyCode],
+            Defaults[.searchTriggerKey],
+            Defaults[.switcherBackwardKeyCode],
+            Defaults[.UserKeybind].keyCode,
+        ] + alternateKeybinds().map(\.keybind.keyCode)
+        return Self.switcherFallbackAction(
+            forKeyCode: keyCode,
+            assignedKeyCodes: assignedKeyCodes,
+            vimMotionsUseH: Defaults[.enableVimMotions] && allowsVimMotionNavigation(flags: flags, keyBoardShortcutSaved: sessionKeybind())
+        )
+    }
+
+    static func switcherFallbackAction(forKeyCode keyCode: Int64, assignedKeyCodes: [UInt16], vimMotionsUseH: Bool) -> WindowAction? {
+        guard !assignedKeyCodes.contains(where: { Int64($0) == keyCode }) else { return nil }
+        switch keyCode {
+        case Int64(kVK_ANSI_H): return vimMotionsUseH ? nil : .hide
+        case Int64(kVK_ANSI_N): return .openNewWindow
+        default: return nil
         }
     }
 }

@@ -126,7 +126,7 @@ enum WindowAction: String, Hashable, CaseIterable, Defaults.Serializable {
 
     /// Actions that can be assigned to trackpad gestures
     static var gestureActions: [WindowAction] {
-        [.none, .close, .minimize, .maximize, .toggleFullScreen, .hide, .quit,
+        [.none, .close, .minimize, .maximize, .toggleFullScreen, .hide, .quit, .bringToCurrentSpace,
          .fillLeftHalf, .fillRightHalf, .fillTopHalf, .fillBottomHalf,
          .fillTopLeftQuarter, .fillTopRightQuarter, .fillBottomLeftQuarter, .fillBottomRightQuarter, .center]
     }
@@ -216,7 +216,7 @@ enum WindowAction: String, Hashable, CaseIterable, Defaults.Serializable {
             return .dismissed
 
         case .openNewWindow:
-            WindowUtil.openNewWindow(app: window.app)
+            WindowUtil.activateAndOpenNewWindow(app: window.app)
             return .dismissed
 
         case .maximize:
@@ -224,10 +224,17 @@ enum WindowAction: String, Hashable, CaseIterable, Defaults.Serializable {
             return .dismissed
 
         case .bringToCurrentSpace:
-            if WindowUtil.moveWindowToCurrentManagedSpace(window) {
-                return .dismissed
+            guard WindowUtil.moveWindowToCurrentManagedSpace(window) else { return .noChange }
+            if window.app.isHidden {
+                window.app.unhide()
             }
-            return .noChange
+            if window.isMinimized {
+                var updatedWindow = window
+                _ = updatedWindow.toggleMinimize()
+            } else {
+                window.bringToFront()
+            }
+            return .dismissed
 
         case .fillLeftHalf:
             window.fillLeftHalf()
@@ -387,8 +394,8 @@ extension WindowUtil {
             return // Skip update
         }
 
+        let windowID = try? element.cgWindowId()
         desktopSpaceWindowCacheManager.updateCache(pid: app.processIdentifier) { windowSet in
-            let windowID = try? element.cgWindowId()
             if let index = windowSet.firstIndex(where: { cachedWindow in
                 if cachedWindow.axElement == element {
                     return true
@@ -475,11 +482,24 @@ extension WindowUtil {
             return false
         }
 
+        if WindowSpaces.movesWholeApp {
+            if windowInfo.id.cgsSpaces().contains(targetSpaceID) { return true }
+            return moveAllWindows(ofProcess: windowInfo.app.processIdentifier, toManagedSpace: targetSpaceID)
+        }
+
         let moved = WindowSpaces.move(windowID: windowInfo.id, toManagedSpace: targetSpaceID)
         if moved {
             updateCachedWindowState(windowInfo, spaceID: .some(Int(targetSpaceID)))
         }
         return moved
+    }
+
+    private static func moveAllWindows(ofProcess pid: pid_t, toManagedSpace targetSpaceID: CGSSpaceID) -> Bool {
+        guard WindowSpaces.moveWindows(ofProcess: pid, toManagedSpace: targetSpaceID) else { return false }
+        for window in desktopSpaceWindowCacheManager.readCache(pid: pid) where !window.isWindowlessApp {
+            updateCachedWindowState(window, spaceID: .some(Int(targetSpaceID)))
+        }
+        return true
     }
 
     @discardableResult
@@ -495,11 +515,15 @@ extension WindowUtil {
         }
 
         var movedAnyWindow = false
-        for window in appWindows {
-            let moved = WindowSpaces.move(windowID: window.id, toManagedSpace: targetSpaceID)
-            if moved {
-                updateCachedWindowState(window, spaceID: .some(Int(targetSpaceID)))
-                movedAnyWindow = true
+        if WindowSpaces.movesWholeApp {
+            movedAnyWindow = !appWindows.isEmpty && moveAllWindows(ofProcess: app.processIdentifier, toManagedSpace: targetSpaceID)
+        } else {
+            for window in appWindows {
+                let moved = WindowSpaces.move(windowID: window.id, toManagedSpace: targetSpaceID)
+                if moved {
+                    updateCachedWindowState(window, spaceID: .some(Int(targetSpaceID)))
+                    movedAnyWindow = true
+                }
             }
         }
 
@@ -660,6 +684,10 @@ extension WindowUtil {
         return true
     }
 
+    static func cachedWindowElements(for pid: pid_t) -> [AXUIElement] {
+        desktopSpaceWindowCacheManager.readCache(pid: pid).map(\.axElement)
+    }
+
     static func isValidElement(_ element: AXUIElement) -> Bool {
         DebugLogger.measureSlow("isValidElement", thresholdMs: 50) {
             var pid = pid_t(0)
@@ -778,7 +806,7 @@ extension WindowUtil {
         Task { @MainActor in WindowManipulationObservers.didEvictTerminatedApps(dead) }
     }
 
-    static func getAllWindowsOfAllApps() -> [WindowInfo] {
+    static func getAllWindowsOfAllApps(limitedToFrontmostApp: Bool = Defaults[.limitSwitcherToFrontmostApp]) -> [WindowInfo] {
         evictTerminatedApps()
         let windows = desktopSpaceWindowCacheManager.getAllWindows()
         var filteredWindows = !Defaults[.includeHiddenWindowsInSwitcher]
@@ -786,7 +814,7 @@ extension WindowUtil {
             : windows
 
         // Filter by frontmost app if enabled
-        if Defaults[.limitSwitcherToFrontmostApp] {
+        if limitedToFrontmostApp {
             filteredWindows = getWindowsForFrontmostApp(from: filteredWindows)
         }
 
@@ -808,11 +836,20 @@ extension WindowUtil {
         }
     }
 
+    static func getWindowsExcludingFrontmostApp(from windows: [WindowInfo]) -> [WindowInfo] {
+        guard let frontmostApp = NSWorkspace.shared.frontmostApplication else {
+            return windows
+        }
+
+        let displayPID = WindowOwnerResolver.displayApp(forOwner: frontmostApp).processIdentifier
+        return windows.filter { $0.app.processIdentifier != displayPID }
+    }
+
     static func getWindowlessRunningApps(existingWindows: [WindowInfo]) -> [WindowInfo] {
         let pidsWithWindows = Set(existingWindows.map(\.app.processIdentifier))
         let ownBundleId = Bundle.main.bundleIdentifier
 
-        return NSWorkspace.shared.runningApplications
+        return LauncherShortcutResolver.resolvingInPlaceReexecs(NSWorkspace.shared.runningApplications)
             .filter { app in
                 app.activationPolicy == .regular &&
                     !pidsWithWindows.contains(app.processIdentifier) &&
@@ -851,6 +888,25 @@ extension WindowUtil {
         return getWindowsForFrontmostApp(from: allWindows)
             .sorted { $0.lastAccessedTime > $1.lastAccessedTime }
             .first
+    }
+
+    static func windowInfo(for axWindow: AXUIElement, app: NSRunningApplication, windowID: CGWindowID? = nil) -> WindowInfo? {
+        guard let windowID = windowID ?? (try? axWindow.cgWindowId()) else { return nil }
+        if let cached = readCachedWindows(for: app.processIdentifier).first(where: { $0.id == windowID }) {
+            return cached
+        }
+        return WindowInfo(
+            windowProvider: AXFallbackProvider(cgID: windowID),
+            app: app,
+            image: nil,
+            axElement: axWindow,
+            appAxElement: AXUIElementCreateApplication(app.processIdentifier),
+            closeButton: try? axWindow.closeButton(),
+            lastAccessedTime: Date(),
+            isMinimized: (try? axWindow.isMinimized()) ?? false,
+            isHidden: app.isHidden,
+            readsAXTitle: false
+        )
     }
 
     /// Returns whether a single window belongs to one of the given active Spaces.
@@ -908,9 +964,7 @@ extension WindowUtil {
                 pid: window.app.processIdentifier,
                 frame: window.frame,
                 recency: window.lastAccessedTime,
-                groupable: !window.isMinimized
-                    && !window.isHidden
-                    && !window.isWindowlessApp
+                groupable: !window.isWindowlessApp
                     && window.frame.width > 0
                     && window.frame.height > 0,
                 isOnScreen: onScreenIDs.contains(window.id)
@@ -984,8 +1038,9 @@ extension WindowUtil {
                 Defaults[.ignoreAppsWithSingleWindowInCmdTab]
             }
 
-            guard ignoreSingleWindowFilter || !shouldIgnoreSingleWindowApp || finalWindows.count > 1 else { return [] }
-            return sortWindows(collapseNativeTabsIfNeeded(Array(finalWindows)), for: context)
+            let windows = collapseNativeTabsIfNeeded(Array(finalWindows))
+            guard ignoreSingleWindowFilter || !shouldIgnoreSingleWindowApp || windows.count > 1 else { return [] }
+            return sortWindows(windows, for: context)
         }
 
         return []
@@ -1026,6 +1081,16 @@ extension WindowUtil {
         let allCachedIDs = Set(cachedWindows.map(\.id))
         let freshCachedIDs = freshCachedWindowIDs(for: pid, from: cachedWindows)
 
+        var axWindowsByID: [CGWindowID: AXUIElement]?
+        let backgroundTabIDs = backgroundNativeTabIDs(in: cgCandidates) { id in
+            if axWindowsByID == nil {
+                axWindowsByID = Dictionary(axWindows.compactMap { window in
+                    (try? window.cgWindowId()).map { ($0, window) }
+                }, uniquingKeysWith: { first, _ in first })
+            }
+            return axWindowsByID?[id]
+        }
+
         // Process AX windows with limited concurrency
         await LimitedConcurrency.forEachNonThrowing(axWindows, maxConcurrent: 4, timeout: 10) { axWin in
             try await captureAndCacheAXWindowInfo(
@@ -1036,6 +1101,7 @@ extension WindowUtil {
                 skipWindowIDs: freshCachedIDs,
                 existingCachedIDs: allCachedIDs,
                 cgCandidates: cgCandidates,
+                backgroundNativeTabIDs: backgroundTabIDs,
                 restorePersistedOrder: restorePersistedOrder
             )
         }
@@ -1081,7 +1147,7 @@ extension WindowUtil {
                 let windowAppPairs: [(window: SCWindow, displayApp: NSRunningApplication, ownerApp: NSRunningApplication)] = content.windows.compactMap { window in
                     guard let scApp = window.owningApplication,
                           !filteredBundleIdentifiers.contains(scApp.bundleIdentifier),
-                          let ownerApp = NSRunningApplication(processIdentifier: scApp.processID)
+                          let ownerApp = LauncherShortcutResolver.application(forProcessIdentifier: scApp.processID)
                     else { return nil }
                     let displayApp = displayAppsByOwner[ownerApp.processIdentifier] ?? WindowOwnerResolver.displayApp(forOwner: ownerApp)
                     displayAppsByOwner[ownerApp.processIdentifier] = displayApp
@@ -1114,7 +1180,7 @@ extension WindowUtil {
         }
 
         // AX fallback
-        let runningApps = NSWorkspace.shared.runningApplications.filter {
+        let runningApps = LauncherShortcutResolver.resolvingInPlaceReexecs(NSWorkspace.shared.runningApplications).filter {
             $0.activationPolicy == .regular &&
                 !WindowOwnerResolver.isAuxiliaryOwner($0) &&
                 !filteredBundleIdentifiers.contains($0.bundleIdentifier ?? "") &&
@@ -1195,7 +1261,10 @@ extension WindowUtil {
         guard window.windowLayer == 0 else {
             return
         }
-        guard Defaults[.disableMinWindowSizeFilter] || (window.frame.size.width >= AXMinWindowSize.width && window.frame.size.height >= AXMinWindowSize.height) else {
+        guard Defaults[.disableMinWindowSizeFilter]
+            || meetsAXMinWindowSize(window.frame.size)
+            || meetsAXMinWindowSize(SLSGetWindowBounds(windowID)?.size)
+        else {
             return
         }
 
@@ -1310,6 +1379,7 @@ extension WindowUtil {
         skipWindowIDs: Set<CGWindowID> = [],
         existingCachedIDs: Set<CGWindowID> = [],
         cgCandidates: [[String: AnyObject]]? = nil,
+        backgroundNativeTabIDs: Set<CGWindowID> = [],
         restorePersistedOrder: Bool = true
     ) async throws {
         guard var info = buildAXWindowInfo(
@@ -1320,6 +1390,7 @@ extension WindowUtil {
             skipWindowIDs: skipWindowIDs,
             existingCachedIDs: existingCachedIDs,
             cgCandidates: cgCandidates,
+            backgroundNativeTabIDs: backgroundNativeTabIDs,
             restorePersistedOrder: restorePersistedOrder
         ) else { return }
 
@@ -1381,6 +1452,7 @@ extension WindowUtil {
         skipWindowIDs: Set<CGWindowID> = [],
         existingCachedIDs: Set<CGWindowID> = [],
         cgCandidates: [[String: AnyObject]]? = nil,
+        backgroundNativeTabIDs: Set<CGWindowID> = [],
         restorePersistedOrder: Bool = true
     ) -> WindowInfo? {
         let pid = app.processIdentifier
@@ -1450,7 +1522,8 @@ extension WindowUtil {
             cgEntry: cgEntry,
             app: app,
             activeSpaceIDs: activeSpaceIDs,
-            scBacked: false
+            scBacked: false,
+            backgroundNativeTabIDs: backgroundNativeTabIDs
         ) else {
             return nil
         }
@@ -1480,6 +1553,9 @@ extension WindowUtil {
             isHidden: hiddenState
         )
         info.windowName = windowTitle
+        if let position = attributes.position, let size = attributes.size {
+            info.frame = CGRect(origin: position, size: size)
+        }
         return info
     }
 
@@ -1581,6 +1657,9 @@ extension WindowUtil {
             var purifiedSet = existingWindowsSet
             let cgCandidates = getCGWindowCandidates(for: pid)
             let activeSpaceIDs = currentActiveSpaceIDs()
+            let backgroundTabIDs = backgroundNativeTabIDs(in: cgCandidates) { id in
+                existingWindowsSet.first { $0.id == id }?.axElement
+            }
             for window in existingWindowsSet {
                 var shouldRemove = !isValidElement(window.axElement) ||
                     !WindowOwnerResolver.ownerBelongsToDisplayApp(window.ownerApp, displayApp: window.app)
@@ -1597,7 +1676,8 @@ extension WindowUtil {
                                 cgEntry: cgEntry,
                                 app: window.app,
                                 activeSpaceIDs: activeSpaceIDs,
-                                scBacked: window.scWindow != nil
+                                scBacked: window.scWindow != nil,
+                                backgroundNativeTabIDs: backgroundTabIDs
                             )
                         }
                     } else if !window.isMinimized, !window.isHidden {
@@ -1646,12 +1726,51 @@ extension WindowUtil {
         return cached.contains { $0.id == windowID }
     }
 
+    static var isScreenLocked: Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (session["CGSSessionScreenIsLocked"] as? Bool) == true
+    }
+
+    private static func quitBlockReason(for app: NSRunningApplication) -> String? {
+        if isScreenLocked { return "screen locked" }
+        if app.activationPolicy != .regular { return "not a regular app" }
+        switch Defaults[.quitAppOnWindowCloseScope] {
+        case .allExceptSelected:
+            if let bundleIdentifier = app.bundleIdentifier,
+               Defaults[.quitAppOnWindowCloseExcludedApps].contains(bundleIdentifier)
+            {
+                return "excluded"
+            }
+        case .onlySelected:
+            guard let bundleIdentifier = app.bundleIdentifier,
+                  Defaults[.quitAppOnWindowCloseIncludedApps].contains(bundleIdentifier)
+            else {
+                return "not selected"
+            }
+        }
+        return nil
+    }
+
+    private static func hasOrderedInWindow(pid: pid_t) -> Bool {
+        getCGWindowCandidates(for: pid).contains { desc in
+            guard (desc[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let id = (desc[kCGWindowNumber as String] as? NSNumber).map({ CGWindowID($0.uint32Value) })
+            else { return false }
+            return isValidCGWindowCandidate(id, in: [desc]) && SLSWindowIsOrderedIn(id) == true
+        }
+    }
+
     @discardableResult
     static func quitAppOnLastWindowCloseIfNeeded(app: NSRunningApplication) -> Bool {
         guard Defaults[.quitAppOnWindowClose],
-              app.bundleIdentifier != "com.apple.finder",
+              app.bundleIdentifier != finderAppIdentifier,
               !app.isTerminated
         else {
+            return false
+        }
+
+        if let reason = quitBlockReason(for: app) {
+            DebugLogger.log("quitAppOnLastWindowClose", details: "Skipped, \(reason): \(app.localizedName ?? "Unknown") (PID: \(app.processIdentifier))")
             return false
         }
 
@@ -1690,14 +1809,20 @@ extension WindowUtil {
             case let count? where count > 0:
                 finish("Aborted, \(count) live window(s)")
             default:
-                if confirmed {
+                if !confirmed {
+                    verifyNoWindowsRemain(app: app, attempt: attempt + 1, confirmed: true)
+                } else if hasOrderedInWindow(pid: pid) {
+                    finish("Aborted, window still ordered in")
+                } else {
                     DispatchQueue.main.async {
+                        if let reason = quitBlockReason(for: app) {
+                            finish("Aborted, \(reason)")
+                            return
+                        }
                         app.terminate()
                         purgeAppCache(with: pid)
                         finish("Terminated")
                     }
-                } else {
-                    verifyNoWindowsRemain(app: app, attempt: attempt + 1, confirmed: true)
                 }
             }
         }
@@ -1718,7 +1843,7 @@ extension WindowUtil {
         }
     }
 
-    /// Checks if the frontmost application is fullscreen and in the blacklist.
+    /// Checks if the frontmost application is in the blacklist and, unless the blacklist also applies outside fullscreen, fullscreen.
     /// Runs on every switcher keypress inside the event tap, so the expensive AX
     /// fullscreen probe only happens when the frontmost app actually matches the blacklist.
     static func shouldIgnoreKeybindForFrontmostApp() -> Bool {
@@ -1738,7 +1863,7 @@ extension WindowUtil {
         }
         guard isInBlacklist else { return false }
 
-        return isAppInFullscreen(frontmostApp)
+        return Defaults[.blacklistAppliesOutsideFullscreen] || isAppInFullscreen(frontmostApp)
     }
 
     /// Checks if the given application is currently in fullscreen mode
@@ -1799,6 +1924,8 @@ extension WindowUtil {
             windows.sorted { $0.lastAccessedTime != $1.lastAccessedTime ? $0.lastAccessedTime > $1.lastAccessedTime : $0.id > $1.id }
         case .creationOrder:
             windows.sorted { $0.creationTime != $1.creationTime ? $0.creationTime < $1.creationTime : $0.id < $1.id }
+        case .screenPosition:
+            sortWindowsByScreenPosition(windows)
         case .alphabeticalByTitle:
             windows.sorted { ($0.windowName ?? "").localizedCaseInsensitiveCompare($1.windowName ?? "") == .orderedAscending }
         case .alphabeticalByAppName:
@@ -1827,6 +1954,65 @@ extension WindowUtil {
         }
 
         return sortedWindows
+    }
+
+    /// Orders windows the way they sit on the desktop: screens are walked left to right,
+    /// then windows are ordered by their leading edge (and top edge as a tie-breaker).
+    /// Windows whose frame is unknown or entirely off-screen keep their original relative
+    /// order and are placed at the end.
+    private static func sortWindowsByScreenPosition(_ windows: [WindowInfo]) -> [WindowInfo] {
+        guard windows.count > 1 else { return windows }
+
+        let screens = orderedScreens()
+        let keyed = windows.enumerated().map { index, window in
+            (window: window, key: screenPositionKey(for: window.frame, screens: screens), index: index)
+        }
+
+        return keyed.sorted { lhs, rhs in
+            switch (lhs.key, rhs.key) {
+            case let (left?, right?):
+                if left.screen != right.screen { return left.screen < right.screen }
+                if left.minX != right.minX { return left.minX < right.minX }
+                if left.minY != right.minY { return left.minY < right.minY }
+                return lhs.index < rhs.index
+            case (nil, _?):
+                return false
+            case (_?, nil):
+                return true
+            case (nil, nil):
+                return lhs.index < rhs.index
+            }
+        }.map(\.window)
+    }
+
+    /// Screens in reading order (left to right, then top to bottom). `NSScreen.screens` has no
+    /// documented ordering, so it is re-sorted by frame origin in Core Graphics coordinates.
+    private static func orderedScreens() -> [NSScreen] {
+        NSScreen.screens.sorted { lhs, rhs in
+            let left = lhs.cgFrame
+            let right = rhs.cgFrame
+            if left.minX != right.minX { return left.minX < right.minX }
+            return left.minY < right.minY
+        }
+    }
+
+    /// Screen index plus leading/top edge for a window, in Core Graphics global coordinates.
+    private static func screenPositionKey(for frame: CGRect, screens: [NSScreen]) -> (screen: Int, minX: CGFloat, minY: CGFloat)? {
+        guard frame.width > 0, frame.height > 0, !screens.isEmpty else { return nil }
+
+        var bestIndex: Int?
+        var bestOverlap: CGFloat = 0
+        for (index, screen) in screens.enumerated() {
+            let intersection = screen.cgFrame.intersection(frame)
+            let overlap = intersection.isNull ? 0 : intersection.width * intersection.height
+            if overlap > bestOverlap {
+                bestOverlap = overlap
+                bestIndex = index
+            }
+        }
+
+        guard let screen = bestIndex else { return nil }
+        return (screen, frame.minX, frame.minY)
     }
 
     /// Groups windows by app for selected apps, keeping only the most recently used window for each grouped app.
@@ -1894,14 +2080,18 @@ extension WindowUtil {
     }
 
     static func openNewWindow(app: NSRunningApplication) {
-        let source = CGEventSource(stateID: .combinedSessionState)
-        let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0x2D, keyDown: true)
-        keyDown?.flags = .maskCommand
-        keyDown?.postToPid(app.processIdentifier)
+        postCommandShortcut(0x2D, to: app.processIdentifier)
+    }
 
-        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0x2D, keyDown: false)
+    static func postCommandShortcut(_ keyCode: CGKeyCode, to pid: pid_t) {
+        let source = CGEventSource(stateID: .combinedSessionState)
+        let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true)
+        keyDown?.flags = .maskCommand
+        keyDown?.postToPid(pid)
+
+        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
         keyUp?.flags = .maskCommand
-        keyUp?.postToPid(app.processIdentifier)
+        keyUp?.postToPid(pid)
     }
 
     static func activateAndOpenNewWindow(app: NSRunningApplication) {

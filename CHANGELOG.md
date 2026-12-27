@@ -38,6 +38,364 @@
 </style>
 <div class="donation-link" target="_blank">☕ Support kepler.cafe at https://dockdoor.net/donate</div>
 
+<a id="1.42.7"></a>
+# [Release 1.42.7](https://github.com/ejbills/DockDoor/releases/tag/1.42.7) - 2026-12-22
+
+## 🔧 Improvements & Stability
+- Window buttons replace "Minimized" and "Hidden" preview labels
+  - Settings > Appearance > General Appearance > "Show window controls on minimized/hidden windows"
+- Updated translations
+
+## 🐛 Bug Fixes
+- Auto-hidden Dock stays up during previews before macOS 27
+- Active app indicator returns after leaving full screen
+- Permission guide shows right step for "Recently Requested"
+
+
+[Changes][1.42.7]
+
+
+<a id="1.42.6"></a>
+# [Release 1.42.6](https://github.com/ejbills/DockDoor/releases/tag/1.42.6) - 2026-12-19
+
+## ✨ New Features
+- Search all open windows from the Cmd+Tab switcher
+  - Press your window search key while Cmd+Tab is open
+  - Requires Cmd+Tab enhancements and window search enabled in Settings
+- Step-by-step permission guide on macOS 27.3 and later
+  - Opens from permission buttons in setup or Settings > Support > Permissions
+
+## 🔧 Improvements & Stability
+- Minimized and hidden previews keep their window buttons
+  - Settings > Appearance > General Appearance (on by default)
+- Window Switcher can open on the last window
+  - Settings > Window Switcher > Behavior > Initial window selection (default: Second)
+  - Choose Second/Last, then hold the backward key with your shortcut
+- Better handling of app copies with separate Dock icons
+  - Click each icon once so DockDoor can learn its copy
+- Bringing windows to the current Space works on macOS 27.3
+  - All of that app's desktop windows now move together
+- Permission names match what your macOS version calls them
+- Updated translations, including proper plurals for app counts
+
+## 🐛 Bug Fixes
+- Every native window tab gets its own preview
+- Compact list follows your hover action and button styling settings
+- Pinch to close tabs works more reliably in any language
+- No more phantom previews from full-screen apps or Siri
+- Window Switcher stays open after quitting an app from previews
+- Folder previews no longer appear after the pointer moves away
+- Active app indicator hides when an app hides the Dock
+- Misc bug fixes throughout
+
+
+[Changes][1.42.6]
+
+
+<a id="1.42.5"></a>
+# [Release 1.42.5](https://github.com/ejbills/DockDoor/releases/tag/1.42.5) - 2026-11-18
+
+## 🔧 Improvements & Stability
+- Bring to Current Space now focuses the window
+- Assign Bring to Current Space to a trackpad swipe
+  - Pick it as the action for a gesture in the trackpad gesture settings
+- Updated translations in supported languages
+
+## 🐛 Bug Fixes
+- Minimized or hidden native tabs now show as one preview
+- Dock magnification no longer twitches with an auto-hidden Dock during previews
+
+
+[Changes][1.42.5]
+
+
+<a id="1.42.4"></a>
+# [Release 1.42.4](https://github.com/ejbills/DockDoor/releases/tag/1.42.4) - 2026-11-08
+
+## 🔧 Improvements & Stability
+- Auto-hidden Dock stays visible during previews
+- Dock stays visible during previews by default
+
+## 🐛 Bug Fixes
+- Pinned compact Calendar widget no longer crashes with four or more events
+  - It shows up to 3 upcoming events
+
+
+[Changes][1.42.4]
+
+
+<a id="1.42.3"></a>
+# [Release 1.42.3](https://github.com/ejbills/DockDoor/releases/tag/1.42.3) - 2026-11-08
+
+## ✨ New Features
+- Quit on last window close can now target only chosen apps
+  - Set "Apps to quit" to "All apps except selected" (default) or "Only selected apps"
+  - Find it in Settings > Dock Previews > Dock Interaction after turning on quit on last window close
+
+## 🔧 Improvements & Stability
+- Settings search finds the new quit options
+- Updated translations in supported languages
+
+## 🐛 Bug Fixes
+- Windows of some apps no longer missing from previews and the switcher
+  - Apps are only treated as unresponsive if they actually hang, not after a quick connection failure
+- Toggles, pickers, and scrolling respond at the top of settings pages with a preview
+  - Affects Settings > Dock Previews, Window Switcher, and Cmd+Tab
+- Cmd+Tab settings hide the header image when Cmd+Tab enhancements are off
+- Alternate Shortcuts description appears under the section title
+
+
+[Changes][1.42.3]
+
+
+<a id="1.42.2"></a>
+# [Release 1.42.2](https://github.com/ejbills/DockDoor/releases/tag/1.42.2) - 2026-11-02
+
+## 🐛 Bug Fixes
+- Cmd+Tab switcher shows the correct app on macOS 27
+  - Highlighting an app now previews the app itself, not a background helper with the same name
+  - Example: Messages no longer shows its helper extension in place of the real app
+- Apps with no open windows stay in the Cmd+Tab switcher
+  - Their entry no longer disappears or goes blank after a refresh finds no windows
+
+
+[Changes][1.42.2]
+
+
+<a id="1.42.1"></a>
+# [Release 1.42.1](https://github.com/ejbills/DockDoor/releases/tag/1.42.1) - 2026-11-02
+
+## 🔧 Improvements & Stability
+- Window preview shortcuts work with your switcher's modifier
+  - While the window switcher is open, hold Option, Control, or Cmd (whichever your switcher shortcut uses) and press a shortcut key to close, minimize, hide, or quit the selected window
+  - Previously only Cmd worked, which clashed with switcher shortcuts that use Option or Control
+  - Cmd+Tab enhancement mode still uses Cmd only
+  - Set the keys and actions in Settings > Keybinds > Window Preview Keyboard Shortcuts
+- Shortcut rows show which modifier to hold
+  - Settings > Keybinds > Window Preview Keyboard Shortcuts now lists modifiers such as "⌘ / ⌥" before each key, based on your switcher shortcut
+  - The description under the section explains which modifiers apply
+- Settings search finds Window Preview Keyboard Shortcuts
+  - Search for terms like option, alt, modifier, close, minimize, quit, or hide
+
+## 🐛 Bug Fixes
+- Switcher no longer jumps to a window you just minimized or hid
+  - After pressing a minimize or hide shortcut in the switcher, releasing the switcher keys simply closes it
+
+
+[Changes][1.42.1]
+
+
+<a id="1.42.0"></a>
+# [Release 1.42.0](https://github.com/ejbills/DockDoor/releases/tag/1.42.0) - 2026-11-02
+
+## ✨ New Features
+- Redesigned Settings window
+- Live preview stays pinned at the top of Settings
+- Search moved into the Settings sidebar
+- Set multiple alternate window switcher shortcuts
+  - Go to Settings > Keybinds > Window Switcher Shortcuts > Alternate Shortcuts and click "Add Alternate Shortcut"
+  - Each shortcut has its own key, modifiers, and filter mode, such as Active App Only or Current Space Only
+- Combine modifier keys in switcher shortcuts
+  - Click Control, Option, and Command in Settings > Keybinds to toggle any combination, such as Control + Option + Tab
+- Sort previews by screen position
+  - Choose "Screen position (left to right)" in the window preview sort order setting
+  - Previews follow your windows' layout across screens, then by left edge; windows with unknown positions go last
+- Choose apps that are never quit automatically
+  - Turn on "Quit app on last window close" in Settings > Dock Previews, then click "Select..." next to "Never quit these apps"
+  - The row shows how many apps are excluded
+- Show or hide setting descriptions
+  - Settings > General > Show setting descriptions, on by default
+  - The ⓘ details stay available when descriptions are hidden
+
+## 🔧 Improvements & Stability
+- Clearer stream keep-alive setting
+- Compact traffic light button picker
+- Clearer Compact Mode settings
+- Clearer warnings for Screen Recording permission and Dock Locking
+- Consistent sliders, reset buttons, and shortcut buttons
+- Tidier Active App Indicator settings
+- Cmd+Tab settings pane shows the Cmd+Tab photo beside its preview
+- Animations respect macOS Reduce Motion
+- Traffic light buttons and media controls work with VoiceOver
+- Lower CPU use in Settings
+- Smaller loading spinners in preview app icons
+- More complete interface translations in non-English languages
+
+## 🐛 Bug Fixes
+- Quit on last window close no longer quits the wrong apps
+- Selecting a window of the frontmost app switches workspace in AeroSpace and yabai
+- Fixed a crash when apps quit or relaunch while DockDoor tracks their windows
+- Dock gestures and scroll actions apply only to the Dock icon under your cursor
+- Command + Option + Tab no longer interferes with the system Cmd+Tab
+- Leaving a Settings page with a sample preview no longer interrupts live preview streams
+- "Minimized" and "Hidden" badges on previews appear in your language
+- Custom Dock space shows even when Window Gestures are off
+- Hiding the app header no longer changes the icon-only header setting
+- "Max Rows" and "Max Columns" labels restored
+- Sample preview in Settings skips wallpapers in protected folders
+
+
+[Changes][1.42.0]
+
+
+<a id="1.41.0"></a>
+# [Release 1.41.0](https://github.com/ejbills/DockDoor/releases/tag/1.41.0) - 2026-10-15
+
+## ✨ New Features
+- Trackpad Window Gestures for title bars, Dock icons and the menu bar
+  - Off by default; turn on in Settings > Gestures, then restart DockDoor when prompted
+  - Title bar: swipe left or right to snap to a half, swipe up to fill the screen, swipe sideways then up or down to snap to a corner
+  - Title bar: swipe down to minimize, pinch in to close the window (or just the tab when you pinch a tab), pinch out for full screen, double-tap to center at the earlier size
+  - Running app's Dock icon: swipe down to minimize its front window, swipe up to restore its last minimized window, pinch in to quit
+  - Empty menu bar: swipe left or right to switch apps, swipe down to minimize all windows on that display, swipe up to restore them
+  - Menu bar: tap and hold, then swipe, to open the Window Switcher (requires the Window Switcher to be enabled)
+  - Press Escape mid-gesture to cancel
+  - A tooltip beside the cursor names the action as you gesture
+- New Gestures tab with per-gesture controls
+  - Each gesture has its own on/off switch and an animated demo that plays when you hover over it
+  - Options group: Sensitivity slider, "Show where the window will land" snap-area preview, and Haptic feedback
+  - A banner warns when the needed trackpad settings (Zoom in or out for pinches, Smart zoom for double-taps) are off, with an Open Trackpad Settings button
+- Reserve screen space for a custom dock
+  - Settings > Gestures > Space for a Custom Dock
+  - Choose the edge (Off, Bottom, Left, Right, Top) and a size from 10 to 300 px
+  - Snapped and positioned windows, title bar scroll centering and window positioning commands stay clear of it
+  - Dock apps can report their own reserved space, listed under Reported by Apps
+- AppleScript command to reserve screen edges
+  - Example: `reserve screen edge "bottom" thickness 80 for "com.example.MyDock" on display "main"`
+  - Use "none" to release the space; it is also released when the app quits
+  - Listed in DockDoor's built-in scripting help
+- Export and import settings as a JSON backup
+  - Settings > General > Backup & Restore > Export Settings… or Import Settings…
+
+## 🔧 Improvements & Stability
+- Gestures and keybinds now have separate Settings pages
+  - Settings > Gestures holds all gestures, including Dock and title bar scrolling, dock preview swipes and the trackpad swipe window switcher
+  - Settings > Keybinds holds Mouse Actions, Command-key shortcuts and the Window Switcher keybind
+  - Settings search points to the new locations
+- Adjust trackpad swipe window switcher sensitivity
+  - Find the swipe sensitivity slider under Trackpad Swipe for Window Switcher in Settings > Gestures (50%–200%, default 100%)
+  - Higher values respond to shorter swipes; lower values reduce accidental triggers
+- Dock and title bar scroll gestures pause while Window Gestures is on
+  - Turn Window Gestures off to use them again
+- Snapped windows stay linked
+  - Drag a snapped window's title bar to unsnap it and restore its size
+  - Drag the shared edge between snapped windows to resize them together
+- Snapping and centering account for Stage Manager's side strip automatically
+- Gestures respect reserved screen edges and use the same positioning as DockDoor's window actions
+- Restoring from a Dock icon or the menu bar brings back the most recently minimized window, or every minimized window on that display
+- Window gestures stay out of the way of DockDoor's preview windows, and previews hide when a Dock icon gesture runs
+- Gesture tooltip matches DockDoor's look and sits closer to the cursor on multi-display setups
+- Title bar detection is more reliable, so gestures work on more windows and apps
+- Window switcher ordering is no longer shuffled by background app activity
+- Website has a new Window Gestures section with a trackpad demo
+- Updated translations in supported languages
+
+## 🐛 Bug Fixes
+- DockDoor now launches on macOS versions missing certain glass-effect system features
+- Window switcher returns to the tab you selected in apps with native tabs, such as Finder and Terminal
+- Tabbed windows are matched and shown correctly in previews and the switcher
+- Active app indicator stays in place while a Dock icon bounces on bottom, left and right Docks
+- Dock previews no longer appear for an icon you've already moved past
+- Centering a window larger than the screen now fits it on screen
+- Screen space reserved by other apps is released when they quit
+
+
+[Changes][1.41.0]
+
+
+<a id="1.40.7"></a>
+# [Release 1.40.7](https://github.com/ejbills/DockDoor/releases/tag/1.40.7) - 2026-10-04
+
+## 🐛 Bug Fixes
+- Parall-launched apps that relaunch themselves are recognized
+
+
+[Changes][1.40.7]
+
+
+<a id="1.40.6"></a>
+# [Release 1.40.6](https://github.com/ejbills/DockDoor/releases/tag/1.40.6) - 2026-10-04
+
+## 🐛 Bug Fixes
+- Parall shortcut icons show the right window previews
+
+
+[Changes][1.40.6]
+
+
+<a id="1.40.5"></a>
+# [Release 1.40.5](https://github.com/ejbills/DockDoor/releases/tag/1.40.5) - 2026-10-04
+
+## ✨ New Features
+- Open the window switcher with a trackpad swipe (thanks [@anandghegde](https://github.com/anandghegde))
+  - Swipe with 3 or 4 fingers, move left or right to change the selection, then lift your fingers to switch to the highlighted window
+  - Turn it on in Settings > Gestures & Keybinds > Trackpad Swipe for Window Switcher (off by default, requires the Window Switcher)
+- Add a shadow beneath preview panels
+  - Turn on "Show shadow beneath previews" in Settings > Appearance > Background (off by default)
+
+## 🔧 Improvements & Stability
+- Smoother dock preview slide-in
+- Window switcher closes as soon as you pick a window
+- Window tracking stays responsive with slow or hung apps
+- Parall shortcut instances stay separate
+  - Apps launched from Parall shortcuts keep their windows apart from the original app
+  - The active-app indicator, Cmd+Tab replacement, and "group app instances" recognize each shortcut tile
+- Scrolling over lyrics scrolls the lyrics
+  - Scroll over the lyrics area in the media widget without changing the volume or seeking
+
+## 🐛 Bug Fixes
+- Window switcher no longer freezes when an app is slow to respond
+- DockDoor no longer freezes after waking from sleep when an app is hung
+- Dock previews work for Parall shortcut tiles
+- Preview cards no longer jump in size when window titles are set to show on hover
+- Pinned media and calendar widgets can be dragged on macOS 27
+  - Dragging widget no longer available for < macOS 14
+- Fixed a crash after DockDoor restarts its keyboard, mouse, or Dock-lock monitoring
+  - Could happen after changing certain settings or recovering from a system event
+- Lyrics refresh on every track change
+- Embedded media and calendar widgets no longer get clipped by large card corner radii
+
+
+[Changes][1.40.5]
+
+
+<a id="1.40.4"></a>
+# [Release 1.40.4](https://github.com/ejbills/DockDoor/releases/tag/1.40.4) - 2026-10-02
+
+## 🐛 Bug Fixes
+- Stuck dock and preview clicks now recover on their own
+  - Fixes clicks on the dock or DockDoor previews that stop responding after macOS temporarily blocks DockDoor from sending input
+
+
+[Changes][1.40.4]
+
+
+<a id="1.40.3"></a>
+# [Release 1.40.3](https://github.com/ejbills/DockDoor/releases/tag/1.40.3) - 2026-10-02
+
+## ✨ New Features
+- Adjustable corner radius for previews
+  - Use the Corner Radius slider in Settings > Appearance > General Appearance, from 0 to 40 pt (default 20 pt)
+- Two-color running app dots
+  - Turn "Highlight the frontmost app" on or off in Settings > General > Active App Indicator, available when the style is "Running app dots"
+
+## 🔧 Improvements & Stability
+- Running app dots follow the Dock as it animates
+- Running app dots fade in smoothly
+- Search bar corners fixed
+
+## 🐛 Bug Fixes
+- Mac can dim and sleep normally again
+- Running app dots show when the Dock is summoned over a full-screen app
+- Running app dots stay accurate across Spaces and multiple displays
+- Settings no longer opens by itself when Siri or Apple Intelligence runs in the background
+- Liquid Glass corners no longer look distorted on the search bar or small cards with a large corner radius
+- Search bar hint shows your current search shortcut after you change it
+
+
+[Changes][1.40.3]
+
+
 <a id="1.40.2"></a>
 # [Release 1.40.2](https://github.com/ejbills/DockDoor/releases/tag/1.40.2) - 2026-09-30
 
@@ -2439,6 +2797,20 @@ v1.0
 [Changes][releases]
 
 
+[1.42.7]: https://github.com/ejbills/DockDoor/compare/1.42.6...1.42.7
+[1.42.6]: https://github.com/ejbills/DockDoor/compare/1.42.5...1.42.6
+[1.42.5]: https://github.com/ejbills/DockDoor/compare/1.42.4...1.42.5
+[1.42.4]: https://github.com/ejbills/DockDoor/compare/1.42.3...1.42.4
+[1.42.3]: https://github.com/ejbills/DockDoor/compare/1.42.2...1.42.3
+[1.42.2]: https://github.com/ejbills/DockDoor/compare/1.42.1...1.42.2
+[1.42.1]: https://github.com/ejbills/DockDoor/compare/1.42.0...1.42.1
+[1.42.0]: https://github.com/ejbills/DockDoor/compare/1.41.0...1.42.0
+[1.41.0]: https://github.com/ejbills/DockDoor/compare/1.40.7...1.41.0
+[1.40.7]: https://github.com/ejbills/DockDoor/compare/1.40.6...1.40.7
+[1.40.6]: https://github.com/ejbills/DockDoor/compare/1.40.5...1.40.6
+[1.40.5]: https://github.com/ejbills/DockDoor/compare/1.40.4...1.40.5
+[1.40.4]: https://github.com/ejbills/DockDoor/compare/1.40.3...1.40.4
+[1.40.3]: https://github.com/ejbills/DockDoor/compare/1.40.2...1.40.3
 [1.40.2]: https://github.com/ejbills/DockDoor/compare/1.40.1...1.40.2
 [1.40.1]: https://github.com/ejbills/DockDoor/compare/1.40.0...1.40.1
 [1.40.0]: https://github.com/ejbills/DockDoor/compare/1.39.5...1.40.0

@@ -12,11 +12,38 @@ enum EmbeddedContentType: Equatable {
     case none
 }
 
+private final class DockRevealTapContext {
+    let pid: pid_t
+    let revealPoint: CGPoint
+    let edgeIsHorizontal: Bool
+    let edgeRange: ClosedRange<CGFloat>
+    var tap: CFMachPort?
+    var lastPostedPoint: CGPoint?
+
+    init(pid: pid_t, revealPoint: CGPoint, edgeIsHorizontal: Bool, edgeRange: ClosedRange<CGFloat>) {
+        self.pid = pid
+        self.revealPoint = revealPoint
+        self.edgeIsHorizontal = edgeIsHorizontal
+        self.edgeRange = edgeRange
+    }
+
+    func revealPoint(alignedTo location: CGPoint) -> CGPoint {
+        var point = revealPoint
+        if edgeIsHorizontal {
+            point.x = min(max(location.x, edgeRange.lowerBound), edgeRange.upperBound)
+        } else {
+            point.y = min(max(location.y, edgeRange.lowerBound), edgeRange.upperBound)
+        }
+        return point
+    }
+}
+
 final class SharedPreviewWindowCoordinator: NSPanel {
     weak static var activeInstance: SharedPreviewWindowCoordinator?
 
     let windowSwitcherCoordinator = PreviewStateCoordinator()
-    private let dockManager = DockAutoHideManager()
+    private var dockRevealTap: (tap: CFMachPort, source: CFRunLoopSource, context: Unmanaged<DockRevealTapContext>)?
+    private(set) var isDockRevealActive = false
     private var searchWindow: SearchWindow?
 
     private var appName: String = ""
@@ -87,11 +114,15 @@ final class SharedPreviewWindowCoordinator: NSPanel {
         if SharedPreviewWindowCoordinator.activeInstance === self {
             SharedPreviewWindowCoordinator.activeInstance = nil
         }
-        dockManager.cleanup()
+        releaseDockReveal()
     }
 
     private func setupWindow() {
         applyOverlayStyling()
+    }
+
+    func applyWindowLevel() {
+        level = Defaults[.raisedWindowLevel] ? .statusBar : .floating
     }
 
     private func setupSearchWindow() {
@@ -119,17 +150,30 @@ final class SharedPreviewWindowCoordinator: NSPanel {
         }
     }
 
-    func focusSearchWindow() {
+    func prepareSearchWindow() {
+        guard Defaults[.enableWindowSwitcherSearch], searchWindow == nil else { return }
+        setupSearchWindow()
+    }
+
+    func focusSearchWindow(focusField: Bool = true) {
         guard Defaults[.enableWindowSwitcherSearch] else { return }
         if searchWindow == nil { setupSearchWindow() }
         guard let searchWindow else { return }
         searchWindow.showSearch(relativeTo: self)
-        searchWindow.focusSearchField()
+        if focusField {
+            searchWindow.focusSearchField()
+        }
         publishTapSnapshot()
     }
 
     var isSearchWindowFocused: Bool {
         searchWindow?.isFocused ?? false
+    }
+
+    var customOriginProvider: ((CGSize) -> CGPoint)?
+
+    var activeCustomOrigin: ((CGSize) -> CGPoint)? {
+        DockObserver.isCmdTabSearchSession ? customOriginProvider : nil
     }
 
     var searchWindowFrame: NSRect? {
@@ -173,8 +217,74 @@ final class SharedPreviewWindowCoordinator: NSPanel {
         pendingShow = nil
     }
 
-    func restoreDockAutoHideState() {
-        dockManager.restoreDockState()
+    private func keepDockRevealed() {
+        guard Defaults[.preventDockHide], dockRevealTap == nil, DockObserver.canPostEvents,
+              CoreDockGetAutoHideEnabled(),
+              let target = DockUtils.dockRevealTarget()
+        else { return }
+
+        let context = Unmanaged.passRetained(DockRevealTapContext(
+            pid: target.pid,
+            revealPoint: target.revealPoint,
+            edgeIsHorizontal: target.edgeIsHorizontal,
+            edgeRange: target.edgeRange
+        ))
+        guard let tap = CGEvent.tapCreateForPid(
+            pid: target.pid,
+            place: .tailAppendEventTap,
+            options: .defaultTap,
+            eventsOfInterest: CGEventMask(1) << DockUtils.mouseExitedEventType.rawValue,
+            callback: { _, type, event, refcon in
+                guard let refcon else { return Unmanaged.passUnretained(event) }
+                let context = Unmanaged<DockRevealTapContext>.fromOpaque(refcon).takeUnretainedValue()
+                if let passthrough = reEnableIfNeeded(tap: context.tap, type: type, event: event) {
+                    return passthrough
+                }
+                if type == DockUtils.mouseExitedEventType {
+                    let point = context.revealPoint(alignedTo: event.location)
+                    context.lastPostedPoint = point
+                    DockUtils.postMouseEvent(.mouseMoved, at: point, toDock: context.pid)
+                    return nil
+                }
+                return Unmanaged.passUnretained(event)
+            },
+            userInfo: context.toOpaque()
+        ) else {
+            context.release()
+            return
+        }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            context.release()
+            return
+        }
+
+        context.takeUnretainedValue().tap = tap
+        EventTapThread.shared.add(source)
+        dockRevealTap = (tap, source, context)
+        isDockRevealActive = true
+
+        if !target.dockRegion.contains(DockObserver.getMousePosition()) {
+            DockUtils.postMouseEvent(.mouseMoved, at: target.revealPoint, toDock: target.pid)
+        }
+    }
+
+    func releaseDockReveal() {
+        guard let pin = dockRevealTap else { return }
+        dockRevealTap = nil
+        isDockRevealActive = false
+
+        let pid = pin.context.takeUnretainedValue().pid
+        let mouseLocation = DockObserver.getMousePosition()
+        let shouldPostLeave = DockUtils.dockRevealTarget().map { $0.pid == pid && !$0.dockRegion.contains(mouseLocation) } ?? false
+
+        EventTapThread.shared.remove(pin.tap, source: pin.source) {
+            if shouldPostLeave {
+                let leavePoint = pin.context.takeUnretainedValue().lastPostedPoint ?? mouseLocation
+                DockUtils.postMouseEvent(DockUtils.mouseExitedEventType, at: leavePoint, toDock: pid)
+            }
+            pin.context.release()
+        }
     }
 
     func hideWindow(cancelPendingShow shouldCancelPendingShow: Bool = true) {
@@ -182,8 +292,9 @@ final class SharedPreviewWindowCoordinator: NSPanel {
             cancelPendingShow()
         }
 
-        // Always restore dock auto-hide state, even if the preview isn't visible.
-        restoreDockAutoHideState()
+        // Always release the pinned Dock, even if the preview isn't visible.
+        releaseDockReveal()
+        customOriginProvider = nil
         hideFullPreviewWindow()
 
         guard isVisible else { return }
@@ -288,6 +399,8 @@ final class SharedPreviewWindowCoordinator: NSPanel {
             { [unowned self] in calculateWindowPosition(mouseLocation: mouseLocation, windowSize: $0, screen: mouseScreen, dockIconRect: dockIconRect, dockPositionOverride: dockPositionOverride) }
         } else if let dockItemFrameOverride {
             { [unowned self] in calculateWindowPositionFromFrame(mouseLocation: mouseLocation, windowSize: $0, screen: mouseScreen, dockItemFrame: dockItemFrameOverride, dockPositionOverride: dockPositionOverride) }
+        } else if let customOrigin = activeCustomOrigin {
+            { customOrigin($0) }
         } else {
             { [unowned self] in centerWindowOnScreen(size: $0, screen: mouseScreen) }
         }
@@ -385,7 +498,9 @@ final class SharedPreviewWindowCoordinator: NSPanel {
 
         let isDockIconAnchored = !centerOnScreen && dockItemElement != nil && dockIconRect != nil
 
-        let origin: (CGSize) -> CGPoint = if centerOnScreen {
+        let origin: (CGSize) -> CGPoint = if let customOrigin = activeCustomOrigin {
+            { customOrigin($0) }
+        } else if centerOnScreen {
             { [unowned self] in centerWindowOnScreen(size: $0, screen: mouseScreen) }
         } else if isDockIconAnchored, let dockIconRect {
             { [unowned self] in calculateWindowPosition(mouseLocation: mouseLocation, windowSize: $0, screen: mouseScreen, dockIconRect: dockIconRect, dockPositionOverride: dockPositionOverride) }
@@ -420,11 +535,16 @@ final class SharedPreviewWindowCoordinator: NSPanel {
 
         // Now that the main panel has a valid frame, position the search window (if active)
         if windowSwitcherCoordinator.windowSwitcherActive, Defaults[.enableWindowSwitcherSearch] {
-            DispatchQueue.main.async { [weak self] in
+            let showSearchBar: @MainActor @Sendable () -> Void = { [weak self] in
                 guard let self else { return }
                 if searchWindow == nil { setupSearchWindow() }
                 searchWindow?.showSearch(relativeTo: self)
                 publishTapSnapshot()
+            }
+            if DockObserver.isCmdTabSearchSession {
+                showSearchBar()
+            } else {
+                DispatchQueue.main.async(execute: showSearchBar)
             }
         }
     }
@@ -625,40 +745,30 @@ final class SharedPreviewWindowCoordinator: NSPanel {
 
     @MainActor
     private func applyWindowFrame(_ frame: CGRect, animated: Bool, dockPositionOverride: DockPosition? = nil) {
-        let shouldAnimate = animated && Defaults[.showAnimations]
+        let shouldAnimate = animated && animationsEnabled
 
-        if shouldAnimate {
-            // Window is appearing for the first time, apply slide animation
-            let dockPosition = dockPositionOverride ?? DockUtils.getDockPosition()
-            let animationOffset: CGFloat = 7.0
-            var startFrame = frame
-
-            switch dockPosition {
-            case .bottom, .cli:
-                startFrame.origin.y -= animationOffset
-            case .left:
-                startFrame.origin.x -= animationOffset
-            case .right:
-                startFrame.origin.x += animationOffset
-            default:
-                startFrame.origin.y -= animationOffset
-            }
-
-            setFrame(startFrame, display: true)
-            orderFront(nil)
-
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.175
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                self.animator().setFrame(frame, display: true)
-            }
-        } else {
-            setFrame(frame, display: true)
-        }
-
+        setFrame(frame, display: true)
         alphaValue = 1.0
         makeKeyAndOrderFront(nil)
         publishTapSnapshot()
+
+        if shouldAnimate, let layer = contentView?.layer {
+            let animationOffset: CGFloat = 7.0
+            let downward: CGFloat = contentView?.superview?.isFlipped == true ? animationOffset : -animationOffset
+            let offset = switch dockPositionOverride ?? DockUtils.getDockPosition() {
+            case .left: CGSize(width: -animationOffset, height: 0)
+            case .right: CGSize(width: animationOffset, height: 0)
+            default: CGSize(width: 0, height: downward)
+            }
+
+            let slide = CABasicAnimation(keyPath: "transform.translation")
+            slide.fromValue = NSValue(size: offset)
+            slide.toValue = NSValue(size: .zero)
+            slide.isAdditive = true
+            slide.duration = 0.175
+            slide.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(slide, forKey: "slideIn")
+        }
     }
 
     @MainActor
@@ -783,7 +893,9 @@ final class SharedPreviewWindowCoordinator: NSPanel {
             )
         }
 
-        dockManager.preventDockHiding(centeredHoverWindowState != nil)
+        if centeredHoverWindowState == nil, dockPositionOverride == nil {
+            keepDockRevealed()
+        }
     }
 
     @MainActor
@@ -816,7 +928,7 @@ final class SharedPreviewWindowCoordinator: NSPanel {
             windowSwitcherCoordinator.setWindows(windows, dockPosition: activeDockPosition, bestGuessMonitor: screen)
 
             if let initialIndex {
-                windowSwitcherCoordinator.setIndex(to: initialIndex, shouldScroll: false)
+                windowSwitcherCoordinator.setIndex(to: initialIndex, shouldScroll: centeredHoverWindowState == .windowSwitcher)
             } else {
                 windowSwitcherCoordinator.currIndex = -1
             }
@@ -873,7 +985,7 @@ final class SharedPreviewWindowCoordinator: NSPanel {
         guard !coordinator.windows.isEmpty else { return }
 
         coordinator.hasMovedSinceOpen = false
-        coordinator.initialHoverLocation = nil
+        coordinator.initialHoverLocation = NSEvent.mouseLocation
 
         let threshold = Defaults[.windowSwitcherCompactThreshold]
         let forcedCompact = Defaults[.disableImagePreview] || !hasScreenRecordingPermission
@@ -977,13 +1089,19 @@ final class SharedPreviewWindowCoordinator: NSPanel {
             guard let self else { return }
 
             if let dockItemElement {
-                guard let currentDockItem = DockObserver.activeInstance?.getHoveredDockItemElement(),
-                      currentDockItem == dockItemElement
+                guard let dockObserver = DockObserver.activeInstance,
+                      let currentDockItem = dockObserver.getHoveredDockItemElement(),
+                      currentDockItem == dockItemElement,
+                      dockObserver.isPointOverDockItem(DockObserver.getMousePosition(), item: dockItemElement)
                 else { return }
             }
 
             Task { @MainActor [weak self] in
                 guard let self else { return }
+
+                if let dockItemElement, anchoredDockItem?.element == dockItemElement, isVisible {
+                    return
+                }
 
                 let screen = mouseScreen ?? NSScreen.main!
                 let activeDockPosition = DockUtils.getDockPosition()
@@ -1026,7 +1144,7 @@ final class SharedPreviewWindowCoordinator: NSPanel {
                 )
                 displayedFolderURL = folderURL
 
-                dockManager.preventDockHiding(false)
+                keepDockRevealed()
             }
         }
 
@@ -1071,18 +1189,22 @@ final class SharedPreviewWindowCoordinator: NSPanel {
             // Final validation: ensure mouse is still over the expected dock item
             if !bypassDockMouseValidation {
                 if let expectedBundleId = bundleIdentifier {
-                    guard let currentDockItemStatus = DockObserver.activeInstance?.getDockItemAppStatusUnderMouse() else {
+                    guard let dockObserver = DockObserver.activeInstance else {
                         return
                     }
+                    let currentDockItemStatus = dockObserver.getDockItemAppStatusUnderMouse()
                     let matches: Bool = switch currentDockItemStatus.status {
-                    case let .success(app):
+                    case let .success(app), let .unresolvedInstance(_, app):
                         app.bundleIdentifier == expectedBundleId
                     case let .notRunning(bundleId):
                         bundleId == expectedBundleId
                     case .notFound:
                         false
                     }
-                    guard matches else {
+                    guard matches,
+                          let dockItem = currentDockItemStatus.dockItemElement,
+                          dockObserver.isPointOverDockItem(DockObserver.getMousePosition(), item: dockItem)
+                    else {
                         return
                     }
                 }

@@ -3,325 +3,166 @@ import Defaults
 import SwiftUI
 
 struct WindowSwitcherKeybindSection: View {
-    @Default(.enableWindowSwitcher) var enableWindowSwitcher
-    @Default(.enableSpaceSwitcher) var enableSpaceSwitcher
     @Default(.enableWindowSwitcherSearch) var enableWindowSwitcherSearch
     @Default(.searchTriggerKey) var searchTriggerKey
     @Default(.fullscreenAppBlacklist) var fullscreenAppBlacklist
+    @Default(.blacklistAppliesOutsideFullscreen) var blacklistAppliesOutsideFullscreen
     @Default(.alternateKeybindKey) var alternateKeybindKey
     @Default(.alternateKeybindMode) var alternateKeybindMode
     @Default(.alternateKeybindModifierFlags) var alternateKeybindModifierFlags
+    @Default(.additionalAlternateKeybinds) var additionalAlternateKeybinds
     @Default(.requireShiftTabToGoBack) var requireShiftTabToGoBack
     @Default(.switcherBackwardKeyCode) var switcherBackwardKeyCode
+    @Default(.useClassicWindowOrdering) var useClassicWindowOrdering
+    @Default(.startOnLastWindowWhenOpeningBackward) var startOnLastWindowWhenOpeningBackward
     @Default(.windowSwitcherSelectionKeyCode) var selectionKeyCode
     @Default(.enableVimMotions) var enableVimMotions
     @Default(.passArrowsThroughToSystem) var passArrowsThroughToSystem
+    @Default(.showSettingsDescriptions) var showSettingsDescriptions
+
+    @Default(.enableSpaceSwitcher) var enableSpaceSwitcher
 
     @StateObject private var keybindModel = KeybindModel(validate: KeybindConflicts.validateWindowSwitcherKeybind)
-    @State private var showingAddBlacklistAppSheet = false
-    @State private var newBlacklistApp = ""
     @State private var vimMotionsError: String?
     @State private var backwardKeyError: String?
     @State private var selectionKeyError: String?
-    @State private var alternateKeyError: String?
-
-    /// The alternate shortcut's modifier: its own, or the main one when "Same as main".
-    private var effectiveAlternateModifier: Int {
-        alternateKeybindModifierFlags == 0 ? keybindModel.modifierKey : alternateKeybindModifierFlags
-    }
-
-    /// Backward key, selection key and Vim motions are shared with the Space Switcher.
-    private var anySwitcherEnabled: Bool {
-        enableWindowSwitcher || enableSpaceSwitcher
-    }
+    @State private var showingAddBlacklistAppSheet = false
+    @State private var newBlacklistApp = ""
 
     var body: some View {
-        SettingsGroup(header: "Window Switcher Shortcuts") {
-            VStack(alignment: .leading, spacing: 12) {
-                if !enableWindowSwitcher {
-                    SettingsWarningCallout("Window Switcher is disabled. Enable it in Window Switcher settings to use keyboard shortcuts.")
-                }
+        SettingsSection("Window Switcher Shortcuts") {
+            initializerRow
+                .settingsSearchTarget("gestures.switcherKeybind")
+                .settingsAnnotation("Click the modifier keys to toggle them; you can combine several. Either left or right Command, Option, or Control keys work. You can also hold the modifiers while pressing the trigger to capture them all.")
 
-                keyboardShortcutSection
-                    .disabled(!enableWindowSwitcher)
-                    .opacity(enableWindowSwitcher ? 1.0 : 0.5)
+            triggerKeyRow
 
-                Divider()
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Backward Key")
-                        Spacer()
-                        KeyCaptureButton(keyCode: $switcherBackwardKeyCode, captureModifiers: true, validate: KeybindConflicts.validateBackwardKey, error: $backwardKeyError)
-                        Button("Reset") { switcherBackwardKeyCode = 56 }
-                            .buttonStyle(.bordered)
-                    }
-                    .settingsSearchTarget("gestures.backwardKey")
-                    if let backwardKeyError {
-                        SettingsWarningCallout(verbatim: backwardKeyError, style: .error)
-                    }
-                    Text("The key used to navigate backward in the Window and Space Switchers.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-
-                    Toggle(isOn: $requireShiftTabToGoBack) {
-                        Text("Require \(KeyboardLabel.localizedKey(for: switcherBackwardKeyCode))+Tab to go back in Switcher")
-                    }
-                    .settingsSearchTarget("gestures.requireShiftTab")
-                    .disabled(!enableWindowSwitcher)
-                    Text("When enabled, pressing the backward key alone won't go back in the Window Switcher. Use it with Tab to navigate backward.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.leading, 20)
-                }
-                .disabled(!anySwitcherEnabled)
-                .opacity(anySwitcherEnabled ? 1.0 : 0.5)
-
-                Divider()
-
-                selectionKeySection
-                    .disabled(!anySwitcherEnabled)
-                    .opacity(anySwitcherEnabled ? 1.0 : 0.5)
-
-                Divider()
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle(isOn: Binding(
-                        get: { enableVimMotions },
-                        set: { newValue in
-                            if newValue, let reason = KeybindConflicts.validateEnablingVimMotions() {
-                                vimMotionsError = reason
-                                return
-                            }
-                            vimMotionsError = nil
-                            enableVimMotions = newValue
-                        }
-                    )) {
-                        Text("Enable Vim Motions")
-                    }
-                    .settingsSearchTarget("gestures.vimMotions")
-                    Text("Use H/J/K/L keys to navigate left/down/up/right in the Window and Space Switchers. Disabled while search is focused.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.leading, 20)
-                    if let vimMotionsError {
-                        SettingsWarningCallout(verbatim: vimMotionsError, style: .error)
-                    }
-
-                    Toggle(isOn: $passArrowsThroughToSystem) {
-                        Text("Pass Arrow Keys Through to System")
-                    }
-                    .settingsSearchTarget("gestures.arrowPassthrough")
-                    .disabled(!enableWindowSwitcher)
-                    Text("When enabled, Ctrl+Arrow keys will be passed through to the system instead of navigating the Window Switcher. Useful for Spaces switching.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.leading, 20)
-                }
-                .disabled(!anySwitcherEnabled)
-                .opacity(anySwitcherEnabled ? 1.0 : 0.5)
-
-                Divider()
-
-                alternateShortcutsSection
-                    .disabled(!enableWindowSwitcher)
-                    .opacity(enableWindowSwitcher ? 1.0 : 0.5)
-
-                if enableWindowSwitcherSearch {
-                    Divider()
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Search Trigger Key").font(.headline)
-                        Text("The key that activates search while the window switcher is open.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-
-                        HStack(spacing: 12) {
-                            Text(modifierConverter.toString(keybindModel.modifierKey))
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                .foregroundColor(.secondary)
-                            Text("+")
-                                .font(.system(size: 12))
-                                .foregroundColor(.secondary)
-
-                            KeyCaptureButton(keyCode: $searchTriggerKey)
-                        }
-                    }
-                    .settingsSearchTarget("gestures.searchTriggerKey")
-                    .disabled(!enableWindowSwitcher)
-                    .opacity(enableWindowSwitcher ? 1.0 : 0.5)
-                }
-
-                Divider()
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Fullscreen App Blacklist").font(.headline)
-                    Text("Apps in this list will not respond to window switcher shortcuts when in fullscreen mode.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-
-                    fullscreenAppBlacklistView
-                }
-                .settingsSearchTarget("gestures.fullscreenBlacklist")
+            if let error = keybindModel.captureError {
+                SettingsWarningCallout(verbatim: error, style: .error)
             }
-            .settingsSearchTarget("gestures.switcherKeybind")
-        }
-    }
 
-    // MARK: - Keyboard Shortcut Section
+            LabeledContent("Backward Key") {
+                HStack(spacing: 8) {
+                    KeyCaptureButton(keyCode: $switcherBackwardKeyCode, captureModifiers: true, validate: KeybindConflicts.validateBackwardKey, error: $backwardKeyError)
+                    SettingsResetButton(isModified: switcherBackwardKeyCode != 56) { switcherBackwardKeyCode = 56 }
+                }
+            }
+            .settingsSearchTarget("gestures.backwardKey")
+            .settingsAnnotation("The key used to navigate backward in the window switcher.")
 
-    private var keyboardShortcutSection: some View {
-        SwitcherShortcutEditor(
-            model: keybindModel,
-            defaultKeybind: UserKeyBind(keyCode: 48, modifierFlags: Defaults[.Int64maskAlternate]),
-            caption: "Either left or right Command, Option, or Control keys work. You can also hold the modifier while pressing the trigger to capture both."
-        )
-    }
+            if let backwardKeyError {
+                SettingsWarningCallout(verbatim: backwardKeyError, style: .error)
+            }
 
-    // MARK: - Selection Key Section
+            Toggle(isOn: $requireShiftTabToGoBack) {
+                Text("Require \(KeyboardLabel.localizedKey(for: switcherBackwardKeyCode))+Tab to go back in Switcher")
+            }
+            .settingsSearchTarget("gestures.requireShiftTab")
+            .settingsAnnotation("When enabled, pressing the backward key alone won't go back. Use it with Tab to navigate backward.")
 
-    private var selectionKeySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Selection Key")
-                Spacer()
-                KeyCaptureButton(keyCode: $selectionKeyCode, validate: KeybindConflicts.validateSelectionKey, error: $selectionKeyError)
-                Button("Reset") { selectionKeyCode = UInt16(kVK_Return) }
-                    .buttonStyle(.bordered)
+            LabeledContent("Selection Key") {
+                HStack(spacing: 8) {
+                    KeyCaptureButton(keyCode: $selectionKeyCode, validate: KeybindConflicts.validateSelectionKey, error: $selectionKeyError)
+                    SettingsResetButton(isModified: selectionKeyCode != UInt16(kVK_Return)) { selectionKeyCode = UInt16(kVK_Return) }
+                }
             }
             .settingsSearchTarget("gestures.selectionKey")
+            .settingsAnnotation("The key used to select and bring to front the highlighted window in the switcher.")
+
             if let selectionKeyError {
                 SettingsWarningCallout(verbatim: selectionKeyError, style: .error)
             }
-            Text("The key used to confirm the highlighted window or Space in the Window and Space Switchers.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
-    }
 
-    // MARK: - Alternate Shortcuts Section
-
-    private var alternateShortcutsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Alternate Shortcut").font(.headline)
-            Text("An additional trigger key, with its own modifier if desired, invoking the switcher with a different filter mode.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-
-            HStack(spacing: 12) {
-                Picker("Modifier", selection: Binding(
-                    get: { alternateKeybindModifierFlags },
-                    set: { newValue in
-                        if let reason = KeybindConflicts.validateAlternateModifier(newValue, primaryModifier: keybindModel.modifierKey) {
-                            alternateKeyError = reason
-                            return
-                        }
-                        alternateKeyError = nil
-                        alternateKeybindModifierFlags = newValue
-                    }
-                )) {
-                    Text("Same as main (\(modifierConverter.toString(keybindModel.modifierKey)))").tag(0)
-                    Text("Control ⌃").tag(Defaults[.Int64maskControl])
-                    Text("Option ⌥").tag(Defaults[.Int64maskAlternate])
-                    Text("Command ⌘").tag(Defaults[.Int64maskCommand])
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .fixedSize()
-                Text("+")
-                    .font(.system(size: 12))
-                    .foregroundColor(.secondary)
-
-                KeyCaptureButton(keyCode: $alternateKeybindKey, emptyLabel: "Not set", validate: { KeybindConflicts.validateAlternateKey($0, modifier: effectiveAlternateModifier) }, error: $alternateKeyError, allowsEscape: true)
-
-                if alternateKeybindKey != 0 {
-                    Button("Clear") {
-                        alternateKeybindKey = 0
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-
-                Spacer()
-
-                Picker("Mode", selection: $alternateKeybindMode) {
-                    ForEach(SwitcherInvocationMode.allCases) { mode in
-                        Text(mode.localizedName).tag(mode)
+            if enableWindowSwitcherSearch {
+                LabeledContent("Search Trigger Key") {
+                    HStack(spacing: 6) {
+                        Text(verbatim: "\(modifierConverter.toString(keybindModel.modifierKey)) +")
+                            .foregroundStyle(.secondary)
+                        KeyCaptureButton(keyCode: $searchTriggerKey)
                     }
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .frame(maxWidth: 200)
-            }
-            if let alternateKeyError {
-                SettingsWarningCallout(verbatim: alternateKeyError, style: .error)
+                .settingsSearchTarget("gestures.searchTriggerKey")
+                .settingsAnnotation("The key that activates search while the window switcher is open.")
             }
         }
-        .settingsSearchTarget("gestures.alternateShortcut")
-    }
+        .onAppear { keybindModel.syncFromDefaults() }
+        .onDisappear { keybindModel.cancelRecording() }
 
-    // MARK: - Fullscreen App Blacklist
+        Section {
+            alternateShortcutRow(firstAlternate, index: 0, canRemove: alternateKeybindKey != 0 || !additionalAlternateKeybinds.isEmpty, onRemove: removeFirstAlternate)
+                .settingsSearchTarget("gestures.alternateShortcut")
 
-    private var fullscreenAppBlacklistView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    if !fullscreenAppBlacklist.isEmpty {
-                        ForEach(fullscreenAppBlacklist, id: \.self) { appName in
-                            HStack {
-                                Text(appName)
-                                    .foregroundColor(.primary)
-
-                                Spacer()
-
-                                Button(action: {
-                                    fullscreenAppBlacklist.removeAll { $0 == appName }
-                                }) {
-                                    Image(systemName: "trash")
-                                        .foregroundColor(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.vertical, 4)
-
-                            if appName != fullscreenAppBlacklist.last {
-                                Divider()
-                            }
-                        }
-                    } else {
-                        Text("No apps in blacklist")
-                            .foregroundColor(.secondary)
-                            .padding(.vertical, 8)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(8)
-            }
-            .frame(maxHeight: 120)
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.gray.opacity(0.25), lineWidth: 1)
-            )
-
-            HStack {
-                Button(action: { showingAddBlacklistAppSheet.toggle() }) {
-                    Text("Add App")
-                }
-                .buttonStyle(AccentButtonStyle())
-                .disabled(!enableWindowSwitcher)
-
-                Spacer()
-
-                if !fullscreenAppBlacklist.isEmpty {
-                    DangerButton(action: {
-                        fullscreenAppBlacklist.removeAll()
-                    }) {
-                        Text("Remove All")
-                    }
-                    .disabled(!enableWindowSwitcher)
+            ForEach(Array($additionalAlternateKeybinds.enumerated()), id: \.element.id) { offset, alternate in
+                let id = alternate.wrappedValue.id
+                alternateShortcutRow(alternate, index: offset + 1, canRemove: true) {
+                    additionalAlternateKeybinds.removeAll { $0.id == id }
                 }
             }
+
+            Button {
+                additionalAlternateKeybinds.append(AlternateKeybind())
+            } label: {
+                Label("Add Alternate Shortcut", systemImage: "plus")
+            }
+            .buttonStyle(.settings)
+        } header: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Alternate Shortcuts")
+                if showSettingsDescriptions {
+                    Text("Additional trigger keys, each with its own modifier if desired, invoking the switcher with a different filter mode.")
+                        .font(.footnote)
+                        .fontWeight(.regular)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } footer: {
+            Text("Alternate shortcuts with no modifiers selected use the main shortcut's modifiers.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
+
+        SettingsSection("Navigation") {
+            Toggle(isOn: Binding(
+                get: { enableVimMotions },
+                set: { newValue in
+                    if newValue, let reason = KeybindConflicts.validateEnablingVimMotions() {
+                        vimMotionsError = reason
+                        return
+                    }
+                    vimMotionsError = nil
+                    enableVimMotions = newValue
+                }
+            )) {
+                Text("Enable Vim Motions")
+            }
+            .settingsSearchTarget("gestures.vimMotions")
+            .settingsAnnotation("Use H/J/K/L keys to navigate left/down/up/right in the window switcher. Disabled while search is focused.")
+
+            if let vimMotionsError {
+                SettingsWarningCallout(verbatim: vimMotionsError, style: .error)
+            }
+
+            Toggle(isOn: $passArrowsThroughToSystem) {
+                Text("Pass Arrow Keys Through to System")
+            }
+            .settingsSearchTarget("gestures.arrowPassthrough")
+            .settingsAnnotation("When enabled, Ctrl+Arrow keys will be passed through to the system instead of navigating the switcher. Useful for Spaces switching.")
+        }
+
+        SettingsListSection(
+            title: "Fullscreen App Blacklist",
+            footer: blacklistAppliesOutsideFullscreen
+                ? "Apps in this list will not respond to window switcher shortcuts."
+                : "Apps in this list will not respond to window switcher shortcuts when in fullscreen mode.",
+            items: fullscreenAppBlacklist,
+            itemIcon: "app",
+            emptyText: "No apps in blacklist",
+            addTitle: "Add App",
+            onAdd: { showingAddBlacklistAppSheet = true },
+            onRemove: { appName in fullscreenAppBlacklist.removeAll { $0 == appName } },
+            onRemoveAll: { fullscreenAppBlacklist.removeAll() }
+        )
+        .settingsSearchTarget("gestures.fullscreenBlacklist")
         .sheet(isPresented: $showingAddBlacklistAppSheet) {
             AddBlacklistAppSheet(
                 isPresented: $showingAddBlacklistAppSheet,
@@ -333,5 +174,169 @@ struct WindowSwitcherKeybindSection: View {
                 }
             )
         }
+
+        Section {
+            Toggle(isOn: $blacklistAppliesOutsideFullscreen) {
+                Text("Apply blacklist even when apps are not in fullscreen")
+            }
+            .settingsSearchTarget("gestures.blacklistOutsideFullscreen")
+            .settingsAnnotation("Useful for virtual machines and remote desktops, so they receive the shortcuts instead.")
+        }
+    }
+
+    // MARK: - Shortcut
+
+    private var initializerRow: some View {
+        LabeledContent("Initializer") {
+            ModifierKeyToggles(modifierFlags: $keybindModel.modifierKey)
+        }
+        .onChange(of: keybindModel.modifierKey) { newValue in
+            keybindModel.changeModifier(to: newValue)
+        }
+    }
+
+    private var triggerKeyRow: some View {
+        LabeledContent("Trigger Key") {
+            HStack(spacing: 8) {
+                if let keybind = keybindModel.currentKeybind, keybind.keyCode != 0 {
+                    KeyCapView(text: KeyboardLabel.localizedKey(for: keybind.keyCode), symbol: nil)
+                    if isShadowedWhenOpeningBackward(keybind) {
+                        backwardKeyWarning
+                    }
+                } else {
+                    Text("No shortcut set").foregroundStyle(.secondary)
+                }
+
+                Button(keybindModel.isRecording ? "Press shortcut…" : "Change…") {
+                    keybindModel.isRecording.toggle()
+                }
+                .buttonStyle(.settings)
+
+                SettingsResetButton(isModified: !isDefaultShortcut) {
+                    keybindModel.cancelRecording()
+                    keybindModel.reset(to: Self.defaultKeybind)
+                }
+                .frame(width: 16)
+            }
+        }
+        .background(
+            ShortcutCaptureView(
+                currentKeybind: $keybindModel.currentKeybind,
+                isRecording: $keybindModel.isRecording,
+                modifierKey: $keybindModel.modifierKey,
+                model: keybindModel
+            )
+            .allowsHitTesting(false)
+            .frame(width: 0, height: 0)
+        )
+    }
+
+    // MARK: - Alternate Shortcuts
+
+    private var firstAlternate: Binding<AlternateKeybind> {
+        Binding(
+            get: {
+                AlternateKeybind(keyCode: alternateKeybindKey, modifierFlags: alternateKeybindModifierFlags, mode: alternateKeybindMode)
+            },
+            set: { AlternateKeybind.first = $0 }
+        )
+    }
+
+    private func removeFirstAlternate() {
+        if additionalAlternateKeybinds.isEmpty {
+            alternateKeybindKey = 0
+        } else {
+            AlternateKeybind.first = additionalAlternateKeybinds.removeFirst()
+        }
+    }
+
+    private func alternateShortcutRow(_ alternate: Binding<AlternateKeybind>, index: Int, canRemove: Bool, onRemove: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            ModifierKeyToggles(modifierFlags: alternate.modifierFlags, compact: true, inheritedModifierFlags: keybindModel.modifierKey)
+            Text("+")
+                .foregroundStyle(.secondary)
+
+            KeyCaptureButton(keyCode: alternate.keyCode, emptyLabel: "Not set", allowsEscape: true)
+
+            if isConflictingAlternate(at: index) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+                    .help(String(localized: "This shortcut is already used by another window switcher shortcut."))
+            } else if isSpaceSwitcherShortcut(resolvedAlternate(at: index)) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+                    .help(String(localized: "This shortcut is also the Space Switcher's. The Window Switcher takes it, so the Space Switcher won't open."))
+            } else if isShadowedWhenOpeningBackward(resolvedAlternate(at: index)) {
+                backwardKeyWarning
+            }
+
+            Spacer()
+
+            Picker("Mode", selection: alternate.mode) {
+                ForEach(SwitcherInvocationMode.allCases) { mode in
+                    Text(mode.localizedName).tag(mode)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+
+            Button(action: onRemove) {
+                Image(systemName: "minus.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "Remove alternate shortcut"))
+            .accessibilityLabel(String(localized: "Remove alternate shortcut"))
+            .opacity(canRemove ? 1 : 0)
+            .disabled(!canRemove)
+        }
+    }
+
+    private func resolvedShortcuts() -> (primary: UserKeyBind, alternates: [UserKeyBind?]) {
+        let primary = keybindModel.currentKeybind ?? Defaults[.UserKeybind]
+        let alternates = AlternateKeybind.all.map {
+            $0.resolved(primaryModifierFlags: primary.modifierFlags)
+        }
+        return (primary, alternates)
+    }
+
+    private func resolvedAlternate(at index: Int) -> UserKeyBind? {
+        let alternates = resolvedShortcuts().alternates
+        return alternates.indices.contains(index) ? alternates[index] : nil
+    }
+
+    private func isConflictingAlternate(at index: Int) -> Bool {
+        let (primary, resolved) = resolvedShortcuts()
+        guard resolved.indices.contains(index), let current = resolved[index] else { return false }
+        let matches = { (other: UserKeyBind) in
+            other.keyCode == current.keyCode && other.modifierFlags == current.modifierFlags
+        }
+        return matches(primary) || resolved.prefix(index).compactMap { $0 }.contains(where: matches)
+    }
+
+    private func isSpaceSwitcherShortcut(_ shortcut: UserKeyBind?) -> Bool {
+        guard let shortcut, enableSpaceSwitcher else { return false }
+        return KeybindConflicts.sameChord(shortcut, Defaults[.spaceSwitcherKeybind])
+    }
+
+    private func isShadowedWhenOpeningBackward(_ shortcut: UserKeyBind?) -> Bool {
+        guard let shortcut, useClassicWindowOrdering, startOnLastWindowWhenOpeningBackward,
+              let backwardModifier = ShortcutModifier(keyCode: switcherBackwardKeyCode)
+        else { return false }
+        let (primary, resolved) = resolvedShortcuts()
+        return ([primary] + resolved.compactMap { $0 }).contains { backwardModifier.turns(shortcut, into: $0) }
+    }
+
+    private var backwardKeyWarning: some View {
+        Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.yellow)
+            .help(String(localized: "Holding \(KeyboardLabel.localizedKey(for: switcherBackwardKeyCode)) with this shortcut triggers another window switcher shortcut, so it can't open the Switcher on the last window."))
+    }
+
+    private static let defaultKeybind = UserKeyBind(keyCode: 48, modifierFlags: Defaults[.Int64maskAlternate])
+
+    private var isDefaultShortcut: Bool {
+        keybindModel.currentKeybind?.keyCode == Self.defaultKeybind.keyCode
+            && keybindModel.currentKeybind?.modifierFlags == Self.defaultKeybind.modifierFlags
     }
 }

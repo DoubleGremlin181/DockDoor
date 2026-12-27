@@ -10,9 +10,19 @@ final class SwitcherSelectionState: ObservableObject {
 /// Pure UI state container for window preview presentation
 class PreviewStateCoordinator: ObservableObject {
     let selection = SwitcherSelectionState()
+
+    var onSelectedIndexChanged: ((Int) -> Void)?
+    var panelHeightBudget: CGFloat?
+
     var currIndex: Int {
         get { selection.currIndex }
-        set { selection.currIndex = newValue }
+        set {
+            let didChange = selection.currIndex != newValue
+            selection.currIndex = newValue
+            if didChange {
+                onSelectedIndexChanged?(newValue)
+            }
+        }
     }
 
     @Published var windowSwitcherActive: Bool = false {
@@ -89,10 +99,19 @@ class PreviewStateCoordinator: ObservableObject {
     }
 
     private static func currentFocusedWindowID(in windows: [WindowInfo]) -> CGWindowID? {
-        guard let activeAppWindow = windows.first(where: { $0.app.isActive }),
-              let focusedWindow = try? activeAppWindow.appAxElement.focusedWindow()
+        guard let activeApp = windows.first(where: { $0.app.isActive })?.app else { return nil }
+        let candidateIDs = Set(windows.filter { $0.app.processIdentifier == activeApp.processIdentifier }.map(\.id))
+        guard !candidateIDs.isEmpty,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return nil }
-        return try? focusedWindow.cgWindowId()
+        for entry in list {
+            guard (entry[kCGWindowLayer as String] as? Int) == 0,
+                  let id = entry[kCGWindowNumber as String] as? CGWindowID,
+                  candidateIDs.contains(id)
+            else { continue }
+            return id
+        }
+        return nil
     }
 
     var hasActiveSearch: Bool {
@@ -143,7 +162,10 @@ class PreviewStateCoordinator: ObservableObject {
 
         if !oldSwitcherState, windowSwitcherActive {
             hasMovedSinceOpen = false
-            initialHoverLocation = nil
+            initialHoverLocation = NSEvent.mouseLocation
+        }
+        if oldSwitcherState, !windowSwitcherActive {
+            panelHeightBudget = nil
         }
 
         // If window switcher state changed and we have windows, recalculate dimensions
@@ -153,6 +175,11 @@ class PreviewStateCoordinator: ObservableObject {
                 recomputeAndPublishDimensions(dockPosition: dockPosition, bestGuessMonitor: monitor)
             }
         }
+    }
+
+    func firstSearchIndex(forPID pid: pid_t) -> Int? {
+        let candidates = hasActiveSearch ? filteredWindowIndices() : Array(windows.indices)
+        return candidates.first { windows[$0].app.processIdentifier == pid }
     }
 
     @MainActor
@@ -369,7 +396,8 @@ class PreviewStateCoordinator: ObservableObject {
             previewMaxColumns: Defaults[.previewMaxColumns],
             previewMaxRows: Defaults[.previewMaxRows],
             switcherMaxRows: Defaults[.switcherMaxRows],
-            totalItems: windows.count
+            totalItems: windows.count,
+            maxHeight: panelHeightBudget
         )
 
         let newDimensionsMap = WindowPreviewHoverContainer.precomputeWindowDimensions(
@@ -762,21 +790,18 @@ class PreviewStateCoordinator: ObservableObject {
 
     /// Initialize for window switcher keybind activation
     @MainActor
-    func initializeForWindowSwitcher(with newWindows: [WindowInfo], dockPosition: DockPosition, bestGuessMonitor: NSScreen) {
+    func initializeForWindowSwitcher(with newWindows: [WindowInfo], dockPosition: DockPosition, bestGuessMonitor: NSScreen, startsOnLastWindow: Bool = false, includesActiveWindow: Bool = true) {
         setWindows(newWindows, dockPosition: dockPosition, bestGuessMonitor: bestGuessMonitor)
         searchQuery = ""
         hasMovedSinceOpen = false
         initialHoverLocation = NSEvent.mouseLocation
 
-        if !windows.isEmpty {
-            if Defaults[.useClassicWindowOrdering], windows.count >= 2 {
-                currIndex = 1
-            } else {
-                currIndex = 0
-            }
-        } else {
-            currIndex = -1
-        }
+        currIndex = SwitcherInitialSelection.initialIndex(
+            windowCount: windows.count,
+            useClassicWindowOrdering: Defaults[.useClassicWindowOrdering],
+            startsOnLastWindow: startsOnLastWindow,
+            includesActiveWindow: includesActiveWindow
+        )
     }
 
     /// Get the currently selected window

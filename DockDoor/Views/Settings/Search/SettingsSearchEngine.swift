@@ -6,32 +6,17 @@ final class SettingsSearchEngine: ObservableObject {
         didSet { recompute() }
     }
 
-    @Published private(set) var results: [SettingsSearchResult] = []
+    private(set) var results: [SettingsSearchResult] = []
 
     var isSearching: Bool { !query.isEmpty }
 
     private let items: [SettingsSearchItem]
 
-    private static let tabDisplayOrder = [
-        "General", "DockPreviews", "WindowSwitcher", "CmdTab",
-        "SpaceSwitcher", "DockLocking", "Appearance", "GesturesKeybinds",
-        "Filters", "Widgets", "Advanced", "Support",
-    ]
+    private static let tabDisplayOrder = SettingsTab.allCases.map(\.rawValue)
 
-    static let tabDisplayNames: [String: String] = [
-        "General": String(localized: "General", comment: "Settings tab title"),
-        "DockPreviews": String(localized: "Dock Previews", comment: "Settings tab title"),
-        "WindowSwitcher": String(localized: "Window Switcher", comment: "Settings tab title"),
-        "CmdTab": String(localized: "Cmd+Tab", comment: "Settings tab title"),
-        "SpaceSwitcher": String(localized: "Space Switcher", comment: "Settings tab title"),
-        "DockLocking": String(localized: "Dock Locking", comment: "Settings tab title"),
-        "Appearance": String(localized: "Appearance", comment: "Settings Tab"),
-        "GesturesKeybinds": String(localized: "Gestures & Keybinds", comment: "Settings tab title"),
-        "Filters": String(localized: "Filters", comment: "Filters tab title"),
-        "Widgets": String(localized: "Widgets", comment: "Widget settings tab title"),
-        "Advanced": String(localized: "Advanced", comment: "Settings tab title"),
-        "Support": String(localized: "Support", comment: "Settings tab title"),
-    ]
+    static let tabDisplayNames: [String: String] = Dictionary(
+        uniqueKeysWithValues: SettingsTab.allCases.map { ($0.rawValue, $0.localizedTitle) }
+    )
 
     init(items: [SettingsSearchItem] = SettingsSearchCatalog.items) {
         self.items = items
@@ -54,9 +39,9 @@ final class SettingsSearchEngine: ObservableObject {
         var scored: [SettingsSearchResult] = []
 
         for item in items where isAvailable(item) {
-            let titleLower = item.title.lowercased()
-            let descLower = item.description.lowercased()
-            let keywordsLower = item.keywords.map { $0.lowercased() }
+            let titleLower = item.searchTitle
+            let descLower = item.searchDescription
+            let keywordsLower = item.searchKeywords
 
             var totalScore = 0
             var allTokensMatch = true
@@ -95,10 +80,16 @@ final class SettingsSearchEngine: ObservableObject {
         results = scored
     }
 
+    private var clickOpensPreviews: Bool {
+        Defaults[.enableDockPreviews] && Defaults[.dockPreviewActivationMode] == .click
+    }
+
     private func isAvailable(_ item: SettingsSearchItem) -> Bool {
         switch item.id {
+        case "dockPreviews.hideOnClick":
+            !clickOpensPreviews
         case "dockPreviews.restoreAllMinimizedOnClick":
-            Defaults[.dockClickAction] == .minimize
+            Defaults[.dockClickAction] == .minimize && !clickOpensPreviews
         case "widgets.folderSort", "widgets.folderSortDirection", "widgets.folderRememberSort", "widgets.folderHiddenFiles":
             Defaults[.enableFolderWidget]
         default:

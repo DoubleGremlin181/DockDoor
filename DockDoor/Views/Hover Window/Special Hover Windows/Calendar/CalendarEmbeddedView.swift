@@ -12,6 +12,8 @@ struct CalendarEmbeddedView: View {
     var body: some View {
         let currentEventAuth = calendarInfo.eventAuthStatus
         let isLoadingCalendar = currentEventAuth == .notDetermined
+        let cardRadius = CardRadius.Resolved.current().card
+        let events = calendarInfo.days.flatMap(\.events)
 
         VStack(alignment: .leading, spacing: 8) {
             if isLoadingCalendar {
@@ -19,20 +21,20 @@ struct CalendarEmbeddedView: View {
             } else if currentEventAuth == .denied || currentEventAuth == .restricted {
                 CalendarPermissionView(isEmbedded: true)
             } else if currentEventAuth == .authorized {
-                if !calendarInfo.events.isEmpty {
+                if !events.isEmpty {
                     VStack(alignment: .leading, spacing: CalendarLayout.embeddedEventRowSpacing) {
-                        Text("Today")
+                        Text(calendarInfo.range.localizedName)
                             .font(.caption)
                             .fontWeight(.medium)
                             .foregroundColor(.secondary)
 
-                        LazyVStack(alignment: .leading, spacing: CalendarLayout.embeddedEventRowSpacing) {
-                            ForEach(calendarInfo.events.prefix(3)) { event in
-                                CalendarEventRow(event: event, isEmbedded: true)
+                        VStack(alignment: .leading, spacing: CalendarLayout.embeddedEventRowSpacing) {
+                            ForEach(events.prefix(3)) { event in
+                                CalendarEventRow(event: event, isEmbedded: true, range: calendarInfo.range)
                             }
 
-                            if calendarInfo.events.count > 3 {
-                                Text("+\(calendarInfo.events.count - 3) more")
+                            if events.count > 3 {
+                                Text("+\(events.count - 3) more")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                                     .padding(.leading, 8)
@@ -40,12 +42,12 @@ struct CalendarEmbeddedView: View {
                         }
                     }
                 } else {
-                    CalendarEmptyState(isEmbedded: true)
+                    CalendarEmptyState(isEmbedded: true, range: calendarInfo.range)
                 }
             }
         }
-        .padding(12)
+        .padding(CardRadius.widgetContentPadding(12, cardRadius: cardRadius))
         .frame(minWidth: idealWidth ?? 200, alignment: .center)
-        .dockStyle(backgroundAppearance: backgroundAppearance, cornerRadius: CardRadius.inner, outerPadding: 0)
+        .dockStyle(backgroundAppearance: backgroundAppearance, cornerRadius: cardRadius, outerPadding: 0)
     }
 }

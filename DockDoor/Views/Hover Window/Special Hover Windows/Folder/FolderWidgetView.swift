@@ -41,7 +41,7 @@ struct FolderWidgetPanelView: View {
     @Default(.folderWidgetSortOrders) private var folderSortOrders
     @Default(.folderWidgetSortReversed) private var folderSortReversed
     @Default(.folderWidgetShowHiddenFiles) private var showHiddenFiles
-    @Default(.showAnimations) private var showAnimations
+    @AnimationsEnabled private var showAnimations
 
     @State private var navigationStack: [FolderWidgetLevel] = []
 
@@ -109,7 +109,7 @@ struct FolderWidgetPanelView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
 
-                    Text(String(localized: "Folder"))
+                    FolderWidgetSummaryText(url: currentURL)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -238,6 +238,26 @@ struct FolderWidgetPanelView: View {
     }
 }
 
+private struct FolderWidgetSummaryText: View {
+    let url: URL
+
+    @State private var size: Int64?
+
+    var body: some View {
+        Text(summary)
+            .lineLimit(1)
+            .task(priority: .utility) {
+                size = await FolderWidgetLoader.totalSize(of: url)
+            }
+    }
+
+    private var summary: String {
+        let kind = String(localized: "Folder")
+        guard let size else { return kind }
+        return "\(kind) - \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"
+    }
+}
+
 private struct FolderWidgetListView: View {
     let url: URL
     let sortOrder: FolderWidgetSortOrder
@@ -246,7 +266,7 @@ private struct FolderWidgetListView: View {
     let contentHeight: CGFloat
     let onOpenFolder: (FolderWidgetItem) -> Void
 
-    @Default(.showAnimations) private var showAnimations
+    @AnimationsEnabled private var showAnimations
 
     @State private var accessState: FolderWidgetAccessState = .loading
     @State private var sortedItems: [FolderWidgetItem] = []
@@ -449,7 +469,7 @@ private struct FolderWidgetItemRow: View {
     let item: FolderWidgetItem
     let action: () -> Void
 
-    @Default(.showAnimations) private var showAnimations
+    @AnimationsEnabled private var showAnimations
 
     @State private var icon: NSImage?
     @State private var isHovering = false

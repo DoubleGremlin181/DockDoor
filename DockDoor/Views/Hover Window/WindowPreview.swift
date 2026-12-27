@@ -7,6 +7,7 @@ struct PreviewAppearanceSettings: Equatable {
     let enabledTrafficLightButtons: Set<WindowAction>
     let useMonochromeTrafficLights: Bool
     let showAppHeader: Bool
+    let showAppName: Bool
     let showWindowTitle: Bool
     let windowTitleVisibility: WindowTitleVisibility
     let controlPosition: WindowSwitcherControlPosition
@@ -14,6 +15,7 @@ struct PreviewAppearanceSettings: Equatable {
     let disableDockStyleTrafficLights: Bool
     let disableDockStyleTitles: Bool
     let showMinimizedHiddenLabels: Bool
+    let showControlsOnMinimizedHidden: Bool
     let selectionOpacity: Double
     let unselectedContentOpacity: Double
     let hoverHighlightColor: Color?
@@ -26,6 +28,7 @@ struct PreviewAppearanceSettings: Equatable {
     let activeAppIndicatorColor: Color
     let showAnimations: Bool
     let globalPaddingMultiplier: CGFloat
+    let radii: CardRadius.Resolved
     let windowTitleFontSize: WindowTitleFontSize
     let switcherAppIconSize: CGFloat
     let trafficLightButtonScale: CGFloat
@@ -34,6 +37,9 @@ struct PreviewAppearanceSettings: Equatable {
     let previewWidth: CGFloat
     let compactModeTitleFormat: CompactModeTitleFormat
     let compactModeItemSize: CompactModeItemSize
+    let compactModeWidth: CGFloat
+    let compactModeRowSpacing: CGFloat
+    let compactModeHideAppIcons: Bool
     let compactModeHideTrafficLights: Bool
     let showWindowlessAppQuitButton: Bool
     let titleOverflowStyle: TitleOverflowStyle
@@ -52,7 +58,7 @@ struct PreviewAppearanceSettings: Equatable {
         .trafficLightButtonsVisibility, .switcherTrafficLightButtonsVisibility, .cmdTabTrafficLightButtonsVisibility,
         .enabledTrafficLightButtons, .switcherEnabledTrafficLightButtons, .cmdTabEnabledTrafficLightButtons,
         .useMonochromeTrafficLights, .switcherUseMonochromeTrafficLights, .cmdTabUseMonochromeTrafficLights,
-        .switcherShowAppHeader,
+        .switcherShowAppHeader, .switcherShowAppName,
         .showWindowTitle, .switcherShowWindowTitle, .cmdTabShowWindowTitle,
         .windowTitleVisibility, .switcherWindowTitleVisibility, .cmdTabWindowTitleVisibility,
         .dockPreviewControlPosition, .windowSwitcherControlPosition, .cmdTabControlPosition,
@@ -61,11 +67,12 @@ struct PreviewAppearanceSettings: Equatable {
         .disableDockStyleTitles, .cmdTabDisableDockStyleTitles,
         .dockLivePreviewQuality, .windowSwitcherLivePreviewQuality,
         .dockLivePreviewFrameRate, .windowSwitcherLivePreviewFrameRate,
-        .showMinimizedHiddenLabels, .selectionOpacity, .unselectedContentOpacity, .hoverHighlightColor,
+        .showMinimizedHiddenLabels, .showControlsOnMinimizedHidden, .selectionOpacity, .unselectedContentOpacity, .hoverHighlightColor,
         .allowDynamicImageSizing, .hidePreviewCardBackground, .tapEquivalentInterval, .previewHoverAction, .keepPreviewOnHoverActivation,
-        .showActiveWindowBorder, .activeAppIndicatorColor, .showAnimations, .globalPaddingMultiplier,
+        .showActiveWindowBorder, .activeAppIndicatorColor, .showAnimations, .globalPaddingMultiplier, .uniformCardRadius, .previewCornerRadius,
         .windowTitleFontSize, .switcherAppIconSize, .trafficLightButtonScale,
-        .previewWidth, .compactModeTitleFormat, .compactModeItemSize, .compactModeHideTrafficLights,
+        .previewWidth, .compactModeTitleFormat, .compactModeItemSize, .compactModeWidth, .compactModeRowSpacing,
+        .compactModeHideAppIcons, .compactModeHideTrafficLights,
         .showWindowlessAppQuitButton, .titleOverflowStyle,
     ]
 
@@ -86,6 +93,7 @@ struct PreviewAppearanceSettings: Equatable {
             enabledTrafficLightButtons: pick(.enabledTrafficLightButtons, switcher: .switcherEnabledTrafficLightButtons, cmdTab: .cmdTabEnabledTrafficLightButtons),
             useMonochromeTrafficLights: pick(.useMonochromeTrafficLights, switcher: .switcherUseMonochromeTrafficLights, cmdTab: .cmdTabUseMonochromeTrafficLights),
             showAppHeader: windowSwitcherActive ? Defaults[.switcherShowAppHeader] : true,
+            showAppName: windowSwitcherActive ? Defaults[.switcherShowAppName] : true,
             showWindowTitle: pick(.showWindowTitle, switcher: .switcherShowWindowTitle, cmdTab: .cmdTabShowWindowTitle),
             windowTitleVisibility: pick(.windowTitleVisibility, switcher: .switcherWindowTitleVisibility, cmdTab: .cmdTabWindowTitleVisibility),
             controlPosition: pick(.dockPreviewControlPosition, switcher: .windowSwitcherControlPosition, cmdTab: .cmdTabControlPosition),
@@ -93,6 +101,7 @@ struct PreviewAppearanceSettings: Equatable {
             disableDockStyleTrafficLights: pick(.disableDockStyleTrafficLights, switcher: .switcherDisableDockStyleTrafficLights, cmdTab: .cmdTabDisableDockStyleTrafficLights),
             disableDockStyleTitles: pick(.disableDockStyleTitles, cmdTab: .cmdTabDisableDockStyleTitles),
             showMinimizedHiddenLabels: Defaults[.showMinimizedHiddenLabels],
+            showControlsOnMinimizedHidden: Defaults[.showControlsOnMinimizedHidden],
             selectionOpacity: Defaults[.selectionOpacity],
             unselectedContentOpacity: Defaults[.unselectedContentOpacity],
             hoverHighlightColor: Defaults[.hoverHighlightColor],
@@ -103,8 +112,9 @@ struct PreviewAppearanceSettings: Equatable {
             keepPreviewOnHoverActivation: Defaults[.keepPreviewOnHoverActivation],
             showActiveWindowBorder: Defaults[.showActiveWindowBorder],
             activeAppIndicatorColor: Defaults[.activeAppIndicatorColor],
-            showAnimations: Defaults[.showAnimations],
+            showAnimations: animationsEnabled,
             globalPaddingMultiplier: Defaults[.globalPaddingMultiplier],
+            radii: .current(),
             windowTitleFontSize: Defaults[.windowTitleFontSize],
             switcherAppIconSize: Defaults[.switcherAppIconSize],
             trafficLightButtonScale: Defaults[.trafficLightButtonScale],
@@ -113,10 +123,117 @@ struct PreviewAppearanceSettings: Equatable {
             previewWidth: Defaults[.previewWidth],
             compactModeTitleFormat: Defaults[.compactModeTitleFormat],
             compactModeItemSize: Defaults[.compactModeItemSize],
+            compactModeWidth: Defaults[.compactModeWidth] > 0 ? Defaults[.compactModeWidth] : Defaults[.previewWidth],
+            compactModeRowSpacing: Defaults[.compactModeRowSpacing],
+            compactModeHideAppIcons: !windowSwitcherActive && Defaults[.compactModeHideAppIcons],
             compactModeHideTrafficLights: Defaults[.compactModeHideTrafficLights],
             showWindowlessAppQuitButton: Defaults[.showWindowlessAppQuitButton],
             titleOverflowStyle: Defaults[.titleOverflowStyle]
         )
+    }
+}
+
+struct WindowTitlePresentation: Equatable {
+    let isVisible: Bool
+    let reservesSpace: Bool
+
+    static func resolve(
+        title: String?,
+        showWindowTitle: Bool,
+        visibility: WindowTitleVisibility,
+        isHighlighted: Bool
+    ) -> Self {
+        let hasTitle = showWindowTitle && title != nil
+        let isVisible = hasTitle && (visibility == .alwaysVisible || isHighlighted)
+        let reservesSpace = hasTitle
+        return Self(isVisible: isVisible, reservesSpace: reservesSpace)
+    }
+}
+
+struct SwitcherHeaderPresentation: Equatable {
+    let showsAppName: Bool
+    let showsWindowTitle: Bool
+
+    static func resolve(
+        title: String?,
+        appName: String?,
+        isTitleVisible: Bool,
+        showAppName: Bool,
+        showAppIconOnly: Bool
+    ) -> Self {
+        let showsWindowTitle = isTitleVisible && title?.isEmpty == false && title != appName
+        return Self(
+            showsAppName: showAppName ? !showAppIconOnly : !showsWindowTitle,
+            showsWindowTitle: showsWindowTitle
+        )
+    }
+}
+
+final class PreviewHoverActionController {
+    private var timer: Timer?
+    private var fullPreviewHoverID: UUID?
+
+    func begin(_ action: PreviewHoverAction, after interval: TimeInterval, windowInfo: WindowInfo, screen: NSScreen, tap: @escaping () -> Void) {
+        cancel()
+        switch action {
+        case .none:
+            break
+        case .tap:
+            run(after: interval, tap)
+        case .previewFullSize:
+            guard let coordinator = SharedPreviewWindowCoordinator.activeInstance,
+                  let hoverID = coordinator.beginFullPreviewHover() else { return }
+            fullPreviewHoverID = hoverID
+            run(after: interval) { [weak self] in
+                guard self?.fullPreviewHoverID == hoverID else { return }
+                coordinator.showWindow(
+                    appName: windowInfo.app.localizedName ?? "Unknown",
+                    windows: [windowInfo],
+                    mouseScreen: screen,
+                    dockItemElement: nil, overrideDelay: true,
+                    centeredHoverWindowState: .fullWindowPreview,
+                    fullPreviewHoverID: hoverID
+                )
+            }
+        }
+    }
+
+    func cancel() {
+        timer?.invalidate()
+        timer = nil
+        if let hoverID = fullPreviewHoverID {
+            SharedPreviewWindowCoordinator.activeInstance?.cancelFullPreviewHover(hoverID)
+        }
+        fullPreviewHoverID = nil
+    }
+
+    static func activate(_ windowInfo: WindowInfo, keepPreview: Bool, handleWindowAction: (WindowAction) -> Void, onTap: (() -> Void)?) {
+        if windowInfo.isMinimized {
+            handleWindowAction(.minimize)
+        } else if windowInfo.isHidden {
+            handleWindowAction(.hide)
+        } else {
+            windowInfo.bringToFront()
+            if !keepPreview {
+                onTap?()
+            }
+        }
+    }
+
+    private func run(after interval: TimeInterval, _ work: @escaping () -> Void) {
+        guard interval > 0 else {
+            work()
+            return
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { _ in
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+}
+
+private extension View {
+    func embeddedTitleShadow() -> some View {
+        shadow(stacked: 2, radius: 2, color: Color(nsColor: .windowBackgroundColor))
     }
 }
 
@@ -144,8 +261,7 @@ struct WindowPreview: View, Equatable {
 
     @State private var isHoveringOverDockPeekPreview = false
     @State private var isHoveringOverWindowSwitcherPreview = false
-    @State private var fullPreviewTimer: Timer?
-    @State private var fullPreviewHoverID: UUID?
+    @State private var hoverAction = PreviewHoverActionController()
     @State private var isDraggingOver = false
     @State private var dragTimer: Timer?
     @State private var highlightOpacity = 0.0
@@ -184,19 +300,64 @@ struct WindowPreview: View, Equatable {
         )
     }
 
-    private var hasWindowSwitcherControlContent: Bool {
-        let canShowWindowControls = appearance.showMinimizedHiddenLabels ? (!windowInfo.isMinimized && !windowInfo.isHidden) : true
-
-        if windowInfo.closeButton != nil,
-           appearance.trafficLightVisibility != .never,
-           canShowWindowControls
-        {
-            return true
+    private var stateBadgeText: String? {
+        guard appearance.showMinimizedHiddenLabels, appearance.trafficLightVisibility != .never else { return nil }
+        if windowInfo.isMinimized {
+            return String(localized: "Minimized", comment: "Window state badge")
+        } else if windowInfo.isHidden {
+            return String(localized: "Hidden", comment: "Window state badge")
         }
+        return nil
+    }
 
-        return (windowInfo.isMinimized || windowInfo.isHidden) &&
-            appearance.showMinimizedHiddenLabels &&
-            appearance.trafficLightVisibility != .never
+    private var hasTrafficLights: Bool {
+        guard windowInfo.closeButton != nil, appearance.trafficLightVisibility != .never else { return false }
+        return appearance.showControlsOnMinimizedHidden || stateBadgeText == nil
+    }
+
+    private var hasWindowSwitcherControlContent: Bool {
+        hasTrafficLights || stateBadgeText != nil
+    }
+
+    @ViewBuilder
+    private func trafficLights(hovering: Bool, buttonScale: CGFloat) -> some View {
+        TrafficLightButtons(
+            displayMode: appearance.trafficLightVisibility,
+            hoveringOverParentWindow: hovering,
+            onWindowAction: handleWindowAction,
+            pillStyling: !appearance.disableDockStyleTrafficLights,
+            mockPreviewActive: mockPreviewActive,
+            enabledButtons: appearance.enabledTrafficLightButtons,
+            useMonochrome: appearance.useMonochromeTrafficLights,
+            buttonScale: buttonScale,
+            backgroundAppearance: backgroundAppearance
+        )
+    }
+
+    @ViewBuilder
+    private func windowControls(hovering: Bool, buttonScale: CGFloat) -> some View {
+        if hasTrafficLights {
+            trafficLights(hovering: hovering, buttonScale: buttonScale)
+        } else if let stateBadgeText {
+            Text(stateBadgeText)
+                .font(appearance.windowTitleFontSize.font)
+                .italic()
+                .foregroundStyle(showsEmbeddedTitleShadow ? .primary : .secondary)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(height: 17 * buttonScale)
+                .padding(4)
+                .if(!appearance.disableDockStyleTitles) { view in
+                    view.materialPill(backgroundAppearance: backgroundAppearance)
+                }
+                .if(showsEmbeddedTitleShadow) { view in
+                    view.embeddedTitleShadow()
+                }
+        }
+    }
+
+    private var showsEmbeddedTitleShadow: Bool {
+        appearance.useEmbeddedElements && appearance.disableDockStyleTitles
     }
 
     private func switcherAppIconSize(hasSecondaryLabel: Bool) -> CGFloat {
@@ -208,10 +369,10 @@ struct WindowPreview: View, Equatable {
     }
 
     @ViewBuilder
-    private func titleLabel(_ text: String) -> some View {
+    private func titleLabel(_ text: String, scrolls: Bool = true) -> some View {
         switch appearance.titleOverflowStyle {
         case .marquee:
-            MarqueeText(text: text, startDelay: 1)
+            MarqueeText(text: text, startDelay: 1, enableScrolling: scrolls)
         case .truncateTail:
             MarqueeText(text: text, truncationMode: .tail, enableScrolling: false)
         case .truncateMiddle:
@@ -249,7 +410,7 @@ struct WindowPreview: View, Equatable {
             }
         }
         .animation(appearance.showAnimations ? .easeInOut(duration: 0.15) : nil, value: inactive)
-        .clipShape(RoundedRectangle(cornerRadius: CardRadius.image, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: appearance.radii.image, style: .continuous))
         .opacity(isSelected ? 1.0 : appearance.unselectedContentOpacity)
         .overlay(alignment: spaceBadgeAlignment) {
             if let spaceNumber, !skeletonMode {
@@ -333,55 +494,34 @@ struct WindowPreview: View, Equatable {
             windowInfo.app.localizedName
         }
 
-        let hasTitle = appearance.showWindowTitle &&
-            titleToShow != nil &&
-            (appearance.windowTitleVisibility == .alwaysVisible || selected)
-
-        let hasTrafficLights = windowInfo.closeButton != nil &&
-            appearance.trafficLightVisibility != .never &&
-            (appearance.showMinimizedHiddenLabels ? (!windowInfo.isMinimized && !windowInfo.isHidden) : true)
+        let titlePresentation = WindowTitlePresentation.resolve(
+            title: titleToShow,
+            showWindowTitle: appearance.showWindowTitle,
+            visibility: appearance.windowTitleVisibility,
+            isHighlighted: selected
+        )
 
         let titleContent = Group {
-            if hasTitle, let title = titleToShow {
-                titleLabel(title)
+            if titlePresentation.reservesSpace, let title = titleToShow {
+                titleLabel(title, scrolls: titlePresentation.isVisible)
                     .font(appearance.windowTitleFontSize.font)
                     .padding(4)
                     .if(!appearance.disableDockStyleTitles) { view in
                         view.materialPill(backgroundAppearance: backgroundAppearance)
                     }
-            }
-        }
-
-        let controlsContent = Group {
-            if hasTrafficLights {
-                TrafficLightButtons(
-                    displayMode: appearance.trafficLightVisibility,
-                    hoveringOverParentWindow: selected || isHoveringOverDockPeekPreview,
-                    onWindowAction: handleWindowAction,
-                    pillStyling: !appearance.disableDockStyleTrafficLights,
-                    mockPreviewActive: mockPreviewActive,
-                    enabledButtons: appearance.enabledTrafficLightButtons,
-                    useMonochrome: appearance.useMonochromeTrafficLights,
-                    buttonScale: appearance.trafficLightButtonScale,
-                    backgroundAppearance: backgroundAppearance
-                )
-            } else if windowInfo.isMinimized || windowInfo.isHidden,
-                      appearance.showMinimizedHiddenLabels,
-                      appearance.trafficLightVisibility != .never
-            {
-                Text(windowInfo.isMinimized ? "Minimized" : "Hidden")
-                    .font(appearance.windowTitleFontSize.font)
-                    .italic()
-                    .foregroundStyle(.secondary)
-                    .frame(height: 17 * appearance.trafficLightButtonScale)
-                    .padding(4)
-                    .if(!appearance.disableDockStyleTitles) { view in
-                        view.materialPill(backgroundAppearance: backgroundAppearance)
+                    .if(showsEmbeddedTitleShadow) { view in
+                        view.embeddedTitleShadow()
                     }
+                    .opacity(titlePresentation.isVisible ? 1 : 0)
             }
         }
 
-        if hasTitle || hasTrafficLights {
+        let controlsContent = windowControls(
+            hovering: selected || isHoveringOverDockPeekPreview,
+            buttonScale: appearance.trafficLightButtonScale
+        )
+
+        if titlePresentation.reservesSpace || hasWindowSwitcherControlContent {
             switch appearance.controlPosition {
             case .topLeading, .topTrailing:
                 VStack {
@@ -585,25 +725,31 @@ struct WindowPreview: View, Equatable {
         let shouldShowWindowTitle = appearance.showWindowTitle &&
             (appearance.windowTitleVisibility == .alwaysVisible || selected || isHoveringOverWindowSwitcherPreview)
         let windowTitle = windowInfo.windowName
-        let hasWindowTitleLabel = shouldShowWindowTitle &&
-            windowTitle?.isEmpty == false &&
-            windowTitle != windowInfo.app.localizedName
-        let appIconSize = switcherAppIconSize(hasSecondaryLabel: hasWindowTitleLabel)
+        let header = SwitcherHeaderPresentation.resolve(
+            title: windowTitle,
+            appName: windowInfo.app.localizedName,
+            isTitleVisible: shouldShowWindowTitle,
+            showAppName: appearance.showAppName,
+            showAppIconOnly: showAppIconOnly
+        )
+        let appIconSize = switcherAppIconSize(hasSecondaryLabel: header.showsWindowTitle && appearance.showAppName)
 
         let titleAndSubtitleContent = VStack(alignment: .leading, spacing: 0) {
-            if !showAppIconOnly {
+            if header.showsAppName {
                 Text(windowInfo.app.localizedName ?? "Unknown")
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .if(!appearance.showAppName) { view in
+                        view.font(appearance.windowTitleFontSize.font)
+                    }
             }
 
-            if let windowTitle, hasWindowTitleLabel {
+            if let windowTitle, header.showsWindowTitle {
                 titleLabel(windowTitle)
                     .font(appearance.windowTitleFontSize.font)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(appearance.showAppName && !showsEmbeddedTitleShadow ? .secondary : .primary)
             }
         }
-        .padding(.trailing, 8)
 
         let appIconContent = Group {
             if let appIcon = windowInfo.app.icon {
@@ -614,57 +760,45 @@ struct WindowPreview: View, Equatable {
             }
         }
 
-        let controlsContent = Group {
-            if windowInfo.closeButton != nil && (appearance.showMinimizedHiddenLabels ? (!windowInfo.isMinimized && !windowInfo.isHidden) : true) {
-                TrafficLightButtons(
-                    displayMode: appearance.trafficLightVisibility,
-                    hoveringOverParentWindow: selected || isHoveringOverWindowSwitcherPreview,
-                    onWindowAction: handleWindowAction,
-                    pillStyling: !appearance.disableDockStyleTrafficLights,
-                    mockPreviewActive: mockPreviewActive,
-                    enabledButtons: appearance.enabledTrafficLightButtons,
-                    useMonochrome: appearance.useMonochromeTrafficLights,
-                    backgroundAppearance: backgroundAppearance
-                )
-            } else if windowInfo.isMinimized || windowInfo.isHidden,
-                      appearance.showMinimizedHiddenLabels,
-                      appearance.trafficLightVisibility != .never
-            {
-                Text(windowInfo.isMinimized ? "Minimized" : "Hidden")
-                    .font(appearance.windowTitleFontSize.font)
-                    .italic()
-                    .foregroundStyle(.secondary)
-                    .frame(height: 17)
-                    .padding(4)
-                    .if(!appearance.disableDockStyleTitles) { view in
-                        view.materialPill(backgroundAppearance: backgroundAppearance)
+        let showsTitlePill = appearance.useEmbeddedElements && !appearance.disableDockStyleTitles &&
+            (header.showsAppName || header.showsWindowTitle)
+
+        let appHeaderContent = Group {
+            if showsTitlePill {
+                HStack(spacing: 4) {
+                    appIconContent
+                    titleAndSubtitleContent
+                }
+                .materialPill(backgroundAppearance: backgroundAppearance)
+            } else {
+                appIconContent
+                titleAndSubtitleContent
+                    .padding(.trailing, 8)
+                    .if(showsEmbeddedTitleShadow) { view in
+                        view.embeddedTitleShadow()
                     }
             }
         }
+
+        let controlsContent = windowControls(
+            hovering: selected || isHoveringOverWindowSwitcherPreview,
+            buttonScale: 1
+        )
 
         return Group {
             if shouldShowAppHeader || shouldShowControls {
                 HStack(spacing: 4) {
                     if appearance.controlPosition.isCentered {
                         Spacer(minLength: 0)
-                        if shouldShowAppHeader {
-                            appIconContent
-                            titleAndSubtitleContent
-                        }
+                        if shouldShowAppHeader { appHeaderContent }
                         if shouldShowControls { controlsContent }
                         Spacer(minLength: 0)
                     } else if isLeadingControls {
                         if shouldShowControls { controlsContent }
                         Spacer(minLength: 8)
-                        if shouldShowAppHeader {
-                            appIconContent
-                            titleAndSubtitleContent
-                        }
+                        if shouldShowAppHeader { appHeaderContent }
                     } else {
-                        if shouldShowAppHeader {
-                            appIconContent
-                            titleAndSubtitleContent
-                        }
+                        if shouldShowAppHeader { appHeaderContent }
                         Spacer(minLength: 8)
                         if shouldShowControls { controlsContent }
                     }
@@ -681,55 +815,31 @@ struct WindowPreview: View, Equatable {
             windowInfo.app.localizedName
         }
 
-        let hasTitle = appearance.showWindowTitle &&
-            titleToShow != nil &&
-            (appearance.windowTitleVisibility == .alwaysVisible || selected)
-
-        let hasTrafficLights = windowInfo.closeButton != nil &&
-            appearance.trafficLightVisibility != .never &&
-            (appearance.showMinimizedHiddenLabels ? (!windowInfo.isMinimized && !windowInfo.isHidden) : true)
+        let titlePresentation = WindowTitlePresentation.resolve(
+            title: titleToShow,
+            showWindowTitle: appearance.showWindowTitle,
+            visibility: appearance.windowTitleVisibility,
+            isHighlighted: selected
+        )
 
         let titleContent = Group {
-            if hasTitle, let title = titleToShow {
-                titleLabel(title)
+            if titlePresentation.reservesSpace, let title = titleToShow {
+                titleLabel(title, scrolls: titlePresentation.isVisible)
                     .font(appearance.windowTitleFontSize.font)
                     .padding(4)
                     .if(!appearance.disableDockStyleTitles) { view in
                         view.materialPill(backgroundAppearance: backgroundAppearance)
                     }
+                    .opacity(titlePresentation.isVisible ? 1 : 0)
             }
         }
 
-        let controlsContent = Group {
-            if hasTrafficLights {
-                TrafficLightButtons(
-                    displayMode: appearance.trafficLightVisibility,
-                    hoveringOverParentWindow: selected || isHoveringOverDockPeekPreview,
-                    onWindowAction: handleWindowAction,
-                    pillStyling: !appearance.disableDockStyleTrafficLights,
-                    mockPreviewActive: mockPreviewActive,
-                    enabledButtons: appearance.enabledTrafficLightButtons,
-                    useMonochrome: appearance.useMonochromeTrafficLights,
-                    buttonScale: appearance.trafficLightButtonScale,
-                    backgroundAppearance: backgroundAppearance
-                )
-            } else if windowInfo.isMinimized || windowInfo.isHidden,
-                      appearance.showMinimizedHiddenLabels,
-                      appearance.trafficLightVisibility != .never
-            {
-                Text(windowInfo.isMinimized ? "Minimized" : "Hidden")
-                    .font(appearance.windowTitleFontSize.font)
-                    .italic()
-                    .foregroundStyle(.secondary)
-                    .frame(height: 17 * appearance.trafficLightButtonScale)
-                    .padding(4)
-                    .if(!appearance.disableDockStyleTitles) { view in
-                        view.materialPill(backgroundAppearance: backgroundAppearance)
-                    }
-            }
-        }
+        let controlsContent = windowControls(
+            hovering: selected || isHoveringOverDockPeekPreview,
+            buttonScale: appearance.trafficLightButtonScale
+        )
 
-        if hasTitle || hasTrafficLights {
+        if titlePresentation.reservesSpace || hasWindowSwitcherControlContent {
             if appearance.controlPosition.isCentered {
                 return AnyView(
                     HStack(spacing: 4) {
@@ -818,7 +928,7 @@ struct WindowPreview: View, Equatable {
                 view.frame(maxWidth: dimensions.maxDimensions.width > 0 ? dimensions.maxDimensions.width : nil)
             }
             .background {
-                let cornerRadius = uniformCardRadius ? CardRadius.base + (CardRadius.innerPadding * appearance.globalPaddingMultiplier) : 8.0
+                let cornerRadius = appearance.radii.card
 
                 if !appearance.hidePreviewCardBackground {
                     BlurView(cornerRadius: cornerRadius, appearance: backgroundAppearance)
@@ -854,8 +964,7 @@ struct WindowPreview: View, Equatable {
         }
         .overlay {
             if isDraggingOver {
-                let dragRadius = uniformCardRadius ? CardRadius.base + (CardRadius.innerPadding * appearance.globalPaddingMultiplier) : CardRadius.fallback
-                RoundedRectangle(cornerRadius: dragRadius)
+                RoundedRectangle(cornerRadius: appearance.radii.card)
                     .fill(Color(nsColor: .controlAccentColor).opacity(0.3))
                     .padding(-CardRadius.innerPadding)
                     .opacity(highlightOpacity)
@@ -943,65 +1052,26 @@ struct WindowPreview: View, Equatable {
     }
 
     private func cancelFullPreviewHover() {
-        fullPreviewTimer?.invalidate()
-        fullPreviewTimer = nil
-        if let hoverID = fullPreviewHoverID {
-            SharedPreviewWindowCoordinator.activeInstance?.cancelFullPreviewHover(hoverID)
-        }
-        fullPreviewHoverID = nil
+        hoverAction.cancel()
     }
 
     private func handleFullPreviewHover(isHovering: Bool, action: PreviewHoverAction) {
-        if isHovering, !windowSwitcherActive {
-            switch action {
-            case .none: break
-
-            case .tap:
-                if appearance.tapEquivalentInterval == 0 { handleWindowTap() } else {
-                    fullPreviewTimer = Timer.scheduledTimer(withTimeInterval: appearance.tapEquivalentInterval, repeats: false) { _ in
-                        DispatchQueue.main.async { handleWindowTap() }
-                    }
-                }
-
-            case .previewFullSize:
-                guard let coordinator = SharedPreviewWindowCoordinator.activeInstance,
-                      let hoverID = coordinator.beginFullPreviewHover() else { return }
-                fullPreviewHoverID = hoverID
-                let showFullPreview = {
-                    guard fullPreviewHoverID == hoverID else { return }
-                    coordinator.showWindow(
-                        appName: windowInfo.app.localizedName ?? "Unknown",
-                        windows: [windowInfo],
-                        mouseScreen: bestGuessMonitor,
-                        dockItemElement: nil, overrideDelay: true,
-                        centeredHoverWindowState: .fullWindowPreview,
-                        fullPreviewHoverID: hoverID
-                    )
-                }
-                if appearance.tapEquivalentInterval == 0 {
-                    showFullPreview()
-                } else {
-                    fullPreviewTimer = Timer.scheduledTimer(withTimeInterval: appearance.tapEquivalentInterval, repeats: false) { _ in
-                        showFullPreview()
-                    }
-                }
-            }
-        } else {
-            cancelFullPreviewHover()
+        guard isHovering, !windowSwitcherActive else {
+            hoverAction.cancel()
+            return
+        }
+        hoverAction.begin(action, after: appearance.tapEquivalentInterval, windowInfo: windowInfo, screen: bestGuessMonitor) {
+            handleWindowTap()
         }
     }
 
     private func handleWindowTap() {
-        if windowInfo.isMinimized {
-            handleWindowAction(.minimize)
-        } else if windowInfo.isHidden {
-            handleWindowAction(.hide)
-        } else {
-            windowInfo.bringToFront()
-            if !appearance.keepPreviewOnHoverActivation {
-                onTap?()
-            }
-        }
+        PreviewHoverActionController.activate(
+            windowInfo,
+            keepPreview: appearance.keepPreviewOnHoverActivation,
+            handleWindowAction: handleWindowAction,
+            onTap: onTap
+        )
     }
 
     private func startDragTimer() {

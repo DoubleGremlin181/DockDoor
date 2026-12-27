@@ -1,70 +1,91 @@
 import Cocoa
 import Defaults
 
+struct RunningDockItem {
+    let app: NSRunningApplication
+    let element: AXUIElement
+    let frame: CGRect
+    let isResolved: Bool
+}
+
 /// Handles dock item detection and indicator positioning calculations.
 enum ActiveAppIndicatorDockDetection {
+    static func dockList() -> AXUIElement? {
+        guard let dockApp = DockUtils.runningDock,
+              let children = try? AXUIElementCreateApplication(dockApp.processIdentifier).children()
+        else { return nil }
+        return children.first { (try? $0.role()) == kAXListRole }
+    }
+
+    static func isDockShown(listFrame: CGRect?) -> Bool {
+        guard let listFrame else { return false }
+        let screens = NSScreen.screens
+        guard let index = DockLockerGeometry.screenIndexHoldingDock(
+            dockRect: listFrame,
+            screenFrames: screens.map(\.cgFrame),
+            dockPosition: DockUtils.getDockPosition()
+        ) else { return false }
+        return screens[index].cgFrame.contains(CGPoint(x: listFrame.midX, y: listFrame.midY))
+    }
+
     /// Finds the dock item frame for a given running application.
     /// - Parameter app: The running application to find in the dock.
     /// - Returns: The frame of the dock item, or nil if not found.
     static func getDockItemFrame(for app: NSRunningApplication) -> CGRect? {
-        guard let bundleIdentifier = app.bundleIdentifier else { return nil }
-
-        // Get the Dock application
-        guard
-            let dockApp = NSRunningApplication.runningApplications(
-                withBundleIdentifier: "com.apple.dock"
-            ).first
+        let shortcutBundleIdentifier = LauncherShortcutResolver.owningShortcutBundleIdentifier(of: app)
+        guard let bundleIdentifier = shortcutBundleIdentifier ?? app.bundleIdentifier,
+              let dockItems = try? dockList()?.children()
         else {
             return nil
         }
 
-        let dockElement = AXUIElementCreateApplication(
-            dockApp.processIdentifier
-        )
-
-        // Navigate to the dock's list of items
-        guard let children = try? dockElement.children(),
-              let axList = children.first(where: { element in
-                  (try? element.role()) == kAXListRole
-              }),
-              let dockItems = try? axList.children()
-        else {
-            return nil
+        let appItems = dockItems.filter { (try? $0.subrole()) == "AXApplicationDockItem" }
+        let matchingItems = DockObserver.applicationDockItems(from: appItems).filter { $0.bundleIdentifier == bundleIdentifier }
+        if matchingItems.count > 1 {
+            guard let result = DockObserver.activeInstance?.resolveInstances(of: matchingItems).first(where: {
+                $0.status.resolvedApplication?.processIdentifier == app.processIdentifier
+            }), let item = result.dockItemElement else { return nil }
+            return frame(of: item).map { restingFrame($0, among: appItems) }
         }
-
-        // Find the dock item for this app
-        for item in dockItems {
-            guard let subrole = try? item.subrole(),
-                  subrole == "AXApplicationDockItem"
-            else { continue }
-
-            // Check if this is our app by comparing bundle identifiers
-            if let itemURL = try? item.attribute(kAXURLAttribute, NSURL.self)?
-                .absoluteURL,
-                let itemBundle = Bundle(url: itemURL),
-                itemBundle.bundleIdentifier == bundleIdentifier
-            {
-                return getFrameForDockItem(item)
-            }
-
-            // Check by running app if bundle ID check failed
-            if let itemTitle = try? item.title(),
-               itemTitle == app.localizedName
-            {
-                return getFrameForDockItem(item)
-            }
+        if let item = matchingItems.first {
+            return frame(of: item.element).map { restingFrame($0, among: appItems) }
+        }
+        if shortcutBundleIdentifier == nil, let title = app.localizedName,
+           let item = appItems.first(where: { (try? $0.title()) == title })
+        {
+            return frame(of: item).map { restingFrame($0, among: appItems) }
         }
 
         return nil
     }
 
-    /// Gets the frame for a dock item from accessibility.
-    private static func getFrameForDockItem(_ item: AXUIElement) -> CGRect? {
-        guard let position = try? item.position(),
-              let size = try? item.size()
+    private static func restingFrame(_ itemFrame: CGRect, among items: [AXUIElement]) -> CGRect {
+        let frames = items.compactMap { frame(of: $0) }
+        var resting = itemFrame
+        switch DockUtils.getDockPosition() {
+        case .bottom:
+            if let edge = frames.map(\.maxY).max() { resting.origin.y = edge - resting.height }
+        case .left:
+            if let edge = frames.map(\.minX).min() { resting.origin.x = edge }
+        case .right:
+            if let edge = frames.map(\.maxX).max() { resting.origin.x = edge - resting.width }
+        case .top, .cmdTab, .cli, .unknown:
+            break
+        }
+        return resting
+    }
+
+    /// Gets the frame for a dock element from accessibility.
+    static func frame(of element: AXUIElement) -> CGRect? {
+        guard let position = try? element.position(),
+              let size = try? element.size()
         else { return nil }
 
         return CGRect(origin: position, size: size)
+    }
+
+    static func appKitFrame(of element: AXUIElement) -> CGRect? {
+        frame(of: element).map(appKitFrame(fromAccessibilityFrame:))
     }
 
     private static func appKitFrame(fromAccessibilityFrame frame: CGRect) -> CGRect {
@@ -154,48 +175,13 @@ enum ActiveAppIndicatorDockDetection {
         return (dotSize, autoSize.height, offset)
     }
 
-    static func getRunningAppDockItems() -> [(app: NSRunningApplication, frame: CGRect)] {
-        guard
-            let dockApp = NSRunningApplication.runningApplications(
-                withBundleIdentifier: "com.apple.dock"
-            ).first
-        else {
-            return []
+    static func getRunningAppDockItems() -> [RunningDockItem] {
+        (DockObserver.activeInstance?.resolvedApplicationDockItems() ?? []).compactMap { result in
+            guard result.isRunning == true, let app = result.status.previewOrGestureApplication,
+                  let item = result.dockItemElement, let frame = appKitFrame(of: item)
+            else { return nil }
+            return RunningDockItem(app: app, element: item, frame: frame, isResolved: result.status.resolvedApplication != nil)
         }
-
-        let dockElement = AXUIElementCreateApplication(dockApp.processIdentifier)
-
-        guard let children = try? dockElement.children(),
-              let axList = children.first(where: { (try? $0.role()) == kAXListRole }),
-              let dockItems = try? axList.children()
-        else {
-            return []
-        }
-
-        let runningApps = NSWorkspace.shared.runningApplications
-        var results: [(app: NSRunningApplication, frame: CGRect)] = []
-
-        for item in dockItems {
-            guard let subrole = try? item.subrole(),
-                  subrole == "AXApplicationDockItem",
-                  (try? item.appIsRunning()) == true
-            else { continue }
-
-            var matched: NSRunningApplication?
-            if let itemURL = try? item.attribute(kAXURLAttribute, NSURL.self)?.absoluteURL,
-               let bundleIdentifier = Bundle(url: itemURL)?.bundleIdentifier
-            {
-                matched = runningApps.first { $0.bundleIdentifier == bundleIdentifier }
-            }
-            if matched == nil, let itemTitle = try? item.title() {
-                matched = runningApps.first { $0.localizedName == itemTitle }
-            }
-
-            guard let matched, let frame = getFrameForDockItem(item) else { continue }
-            results.append((matched, appKitFrame(fromAccessibilityFrame: frame)))
-        }
-
-        return results
     }
 
     /// Positions the indicator window relative to the dock item.

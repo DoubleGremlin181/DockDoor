@@ -4,12 +4,17 @@ import Defaults
 import Sparkle
 import SwiftUI
 
+protocol ToggleableFeature: AnyObject {
+    func stop()
+}
+
 class AppDelegate: NSObject, NSApplicationDelegate {
     private var dockObserver: DockObserver?
     private var appClosureObserver: WindowManipulationObservers?
     private var windowSeeder: WindowSeeder?
     private var previewCoordinator: SharedPreviewWindowCoordinator?
     private var keybindHelper: KeybindHelper?
+    private var windowGestureController: WindowGestureController?
     private var activeAppIndicator: ActiveAppIndicatorCoordinator?
     private var dockLocker: DockLocker?
     private var statusBarItem: NSStatusItem?
@@ -46,6 +51,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         applyAppearanceMode(Defaults[.appAppearanceMode])
 
         reconcileImagePreviewWithPermission()
+        migrateInstantWindowSwitcher()
 
         // Set global AX timeout to prevent hangs from unresponsive apps
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
@@ -65,13 +71,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil
         )
 
-        if Defaults[.showMenuBarIcon] {
-            setupMenuBar()
-        } else {
-            removeMenuBar()
-        }
-
         MediaRemoteService.shared.activate()
+        ScreenReservations.shared.start()
 
         if !Defaults[.launched] {
             handleFirstTimeLaunch()
@@ -88,20 +89,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 // Stored shortcut predates conflict validation; the Window Switcher keeps it.
                 DebugLogger.log("SpaceSwitcher", details: "shortcut moved to \(KeybindConflicts.describe(moved)) to avoid the Window Switcher's")
             }
-            if Defaults[.enableWindowSwitcher] || Defaults[.enableCmdTabEnhancements] || Defaults[.enableSpaceSwitcher] {
-                keybindHelper = KeybindHelper(previewCoordinator: currentPreviewCoordinator)
-            }
-
-            if Defaults[.showActiveAppIndicator] {
-                activeAppIndicator = ActiveAppIndicatorCoordinator()
-            }
 
             NSScreen.migrateScreenIdentifier(.lockedDockScreenIdentifier)
             NSScreen.migrateScreenIdentifier(.pinnedScreenIdentifier)
             NSScreen.migrateScreenIdentifier(.spaceSwitcherPinnedScreenIdentifier)
-            if Defaults[.enableDockLocking] {
-                dockLocker = DockLocker()
-            }
 
             // Self-gated on its setting; construct it so the Defaults observer is live.
             _ = DisplayLayoutMemory.shared
@@ -112,6 +103,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 updater.checkForUpdatesInBackground()
             }
         }
+
+        applySettings()
 
         Task(priority: .high) { [weak self] in
             guard self != nil else { return }
@@ -151,9 +144,29 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func migrateInstantWindowSwitcher() {
+        guard Defaults[.instantWindowSwitcher] else { return }
+        Defaults[.windowSwitcherOpenDelay] = 0
+        Defaults.reset(.instantWindowSwitcher)
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if reopenEventIsFromSystemContextDaemon() {
+            DebugLogger.log("Reopen", details: "Ignoring reopen event from system context daemon")
+            return false
+        }
         openSettingsWindow(nil)
         return false
+    }
+
+    private func reopenEventIsFromSystemContextDaemon() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              let pid = event.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value,
+              pid > 0
+        else { return false }
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
+        return String(cString: buffer).hasSuffix("/intelligencecontextd")
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -181,9 +194,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             print("Failed to load icon")
         }
 
-        button.action = #selector(statusBarButtonClicked(_:))
-        button.target = self
-
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: String(localized: "Open Settings"), action: #selector(openSettingsWindow(_:)), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
@@ -198,19 +208,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: String(localized: "Restart DockDoor"), action: #selector(restartAppWrapper), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: String(localized: "Quit DockDoor"), action: #selector(quitAppWrapper), keyEquivalent: "q"))
-        button.menu = menu
+        statusBarItem?.menu = menu
     }
 
     func removeMenuBar() {
         guard let statusBarItem else { return }
         NSStatusBar.system.removeStatusItem(statusBarItem)
         self.statusBarItem = nil
-    }
-
-    @objc func statusBarButtonClicked(_ sender: Any?) {
-        if let button = statusBarItem?.button {
-            button.menu?.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
-        }
     }
 
     @objc private func quitAppWrapper() {
@@ -226,9 +230,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openDonationPage() {
-        if let url = URL(string: "https://dockdoor.net/donate") {
-            NSWorkspace.shared.open(url)
-        }
+        NSWorkspace.shared.open(Links.donate)
     }
 
     @objc private func openProPage() {
@@ -236,9 +238,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openReviewPage() {
-        if let url = URL(string: "https://www.producthunt.com/products/dockdoor/reviews") {
-            NSWorkspace.shared.open(url)
-        }
+        NSWorkspace.shared.open(Links.review)
     }
 
     private var wakeRecoveryTask: Task<Void, Never>?
@@ -281,11 +281,58 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applySettings() {
+        applyAppearanceMode(Defaults[.appAppearanceMode])
+        if Defaults[.showMenuBarIcon] {
+            setupMenuBar()
+        } else {
+            removeMenuBar()
+        }
+
+        guard let previewCoordinator else { return }
+
+        previewCoordinator.applyWindowLevel()
+        dockObserver?.updateEventTap()
+
+        setFeature(\.keybindHelper, enabled: Defaults[.enableWindowSwitcher] || Defaults[.enableCmdTabEnhancements] || Defaults[.enableSpaceSwitcher]) {
+            KeybindHelper(previewCoordinator: previewCoordinator)
+        }
+        keybindHelper?.updateTrackpadSwipe()
+
+        setFeature(\.windowGestureController, enabled: Defaults[.enableWindowGestures]) {
+            WindowGestureController(previewCoordinator: previewCoordinator) { [weak self] event in
+                self?.keybindHelper?.handleGestureSwitcher(event)
+            }
+        }
+
+        setFeature(\.activeAppIndicator, enabled: Defaults[.showActiveAppIndicator]) {
+            ActiveAppIndicatorCoordinator()
+        }
+
+        setFeature(\.dockLocker, enabled: Defaults[.enableDockLocking]) {
+            DockLocker()
+        }
+    }
+
+    private func setFeature<Feature: ToggleableFeature>(
+        _ feature: ReferenceWritableKeyPath<AppDelegate, Feature?>,
+        enabled: Bool,
+        start: () -> Feature
+    ) {
+        if enabled, self[keyPath: feature] == nil {
+            self[keyPath: feature] = start()
+        } else if !enabled {
+            self[keyPath: feature]?.stop()
+            self[keyPath: feature] = nil
+        }
+    }
+
     func recoverObserversAndTaps() {
         dockObserver?.reset()
         keybindHelper?.recover()
         appClosureObserver?.reset()
         dockLocker?.reset()
+        windowGestureController?.reset()
     }
 
     @objc func openSettingsWindow(_ sender: Any?) {
@@ -312,7 +359,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let currentMouseLocation = CGEvent(source: nil)?.location ?? .zero
         let screen = NSScreen.screenFromQuartzPoint(currentMouseLocation)
 
-        if !Defaults[.showAnimations] || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if !animationsEnabled {
             showOnboardingWindow(on: screen)
             return
         }
@@ -348,7 +395,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         newWindow.standardWindowButton(.miniaturizeButton)?.isHidden = true
         newWindow.standardWindowButton(.zoomButton)?.isHidden = true
 
-        newWindow.level = .floating
+        newWindow.level = SystemPreferencesHelper.requiresManualGrant ? .normal : .floating
 
         let screenFrame = screen.visibleFrame
         let windowOrigin = NSPoint(
@@ -363,6 +410,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         newWindow.alphaValue = 0
         newWindow.show()
         newWindow.makeKeyAndOrderFront(nil)
+        newWindow.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.35
