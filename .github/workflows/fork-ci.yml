@@ -12,6 +12,19 @@ permissions:
   contents: read
 
 jobs:
+  # The tests that need nothing from macOS; quick, and independent of macOS runner availability.
+  pure-tests:
+    if: github.repository == 'DoubleGremlin181/DockDoor'
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Platform-independent unit tests
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          .github/fork-ci/pure-tests.sh
+
   test:
     if: github.repository == 'DoubleGremlin181/DockDoor'
     # Same image as the fork release: upstream's Liquid Glass needs the macOS 27 SDK.
