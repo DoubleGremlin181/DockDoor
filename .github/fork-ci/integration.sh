@@ -31,7 +31,9 @@ rm -f "$LOG" "$LOG.1"
 "$APP/Contents/MacOS/DockDoor" >"$TOOLS/dockdoor.out" 2>&1 &
 APP_PID=$!
 trap 'kill $APP_PID 2>/dev/null; pkill -x TextEdit' EXIT
-sleep 10
+# Past the launch-time recovery pass, which resets the event taps (and with
+# them any switcher session) up to 17 s after the first screen change.
+sleep 30
 if ! kill -0 $APP_PID 2>/dev/null; then
     echo "DockDoor exited at launch:"
     tail -40 "$TOOLS/dockdoor.out"

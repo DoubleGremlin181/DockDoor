@@ -1304,6 +1304,7 @@ class KeybindHelper: ToggleableFeature {
         }
 
         if previewCoordinator.isVisible, previewCoordinator.windowSwitcherCoordinator.windowSwitcherActive {
+            DebugLogger.log("WindowSwitcher", details: "release: selecting index \(previewCoordinator.windowSwitcherCoordinator.currIndex) from the open switcher")
             previewCoordinator.selectAndBringToFrontCurrentWindow()
             windowSwitchingCoordinator.cancelSwitching(previewCoordinator: previewCoordinator)
         } else if let selectedWindow = windowSwitchingCoordinator.selectCurrentWindow(previewCoordinator: previewCoordinator) {

@@ -123,6 +123,40 @@ func debugLog() -> String {
     return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
 }
 
+/// The front window once DockDoor is idle and nothing has changed for a
+/// second. Slow machines take a while to act on a burst of presses; what
+/// counts is where things end up, not how soon.
+func settle(timeout: Double = 25) -> Int {
+    var last = front()
+    var stableSince = Date()
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        pause(0.25)
+        let now = front()
+        if now != last {
+            last = now
+            stableSince = Date()
+        }
+        let state = diagnostics()
+        let idle = state["switcherSessionActive"] as? Bool == false && state["previewVisible"] as? Bool == false
+        if idle, Date().timeIntervalSince(stableSince) >= 1 { return now }
+    }
+    return last
+}
+
+func logCount(_ marker: String) -> Int {
+    debugLog().components(separatedBy: marker).count - 1
+}
+
+func waitForLog(_ marker: String, after offset: Int, timeout: Double) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if (String(debugLog().utf8.dropFirst(offset)) ?? "").contains(marker) { return true }
+        pause(0.5)
+    }
+    return false
+}
+
 func switcherScenario() {
     print("== switcher")
     check(AXIsProcessTrusted(), "this process may post keys (Accessibility)")
@@ -133,42 +167,47 @@ func switcherScenario() {
     let state = diagnostics()
     check((state["enabledTaps"] as? Int ?? 0) > 0, "DockDoor's event taps are enabled (\(state["enabledTaps"] ?? "?"))")
 
-    // Establish a known order: two slow switches leave A in front and B behind it.
-    chord(hold: 0.02); pause(1.2)
-    chord(hold: 0.02); pause(1.2)
-    let a = front()
-    chord(hold: 0.02); pause(1.2)
-    let b = front()
-    check(a != b && a != 0 && b != 0, "a quick press switches windows (\(a) → \(b))")
+    // Establish a known order: A in front, B right behind it.
+    chord(); _ = settle()
+    chord(); let b = settle()
+    chord(); let a = settle()
+    check(a != b && a != 0 && b != 0, "a quick press switches windows (\(b) → \(a))")
+    func other(_ window: Int) -> Int { window == a ? b : a }
 
-    print("-- quick presses in a row alternate between the two most recent windows")
+    print("-- quick presses in a row are all acted on, in order")
     var expected = a
-    for round in 1 ... 8 {
-        chord(hold: 0.02)
-        pause(0.35)
-        check(front() == expected, "press \(round): front is \(front()), expected \(expected)")
-        expected = expected == a ? b : a
+    for burst in [5, 4, 3] {
+        let opensBefore = logCount("WindowSwitcher - open")
+        for _ in 1 ... burst {
+            chord()
+            pause(0.3)
+        }
+        if burst % 2 == 1 { expected = other(expected) }
+        let ended = settle()
+        check(ended == expected, "\(burst) presses 0.3 s apart end on \(ended), expected \(expected)")
+        let handled = logCount("WindowSwitcher - open") - opensBefore
+        check(handled == burst, "all \(burst) presses opened the switcher (\(handled))")
+        let after = diagnostics()
+        check(after["switcherSessionActive"] as? Bool == false && after["previewVisible"] as? Bool == false, "no switcher left open after the burst")
     }
 
     print("-- a quick press while DockDoor's main thread is busy")
     for round in 1 ... 4 {
         notify("stallMain", "0.4")
         pause(0.05)
-        chord(hold: 0.02)
-        pause(1.2)
-        check(front() == expected, "stalled press \(round): front is \(front()), expected \(expected)")
+        chord()
+        expected = other(expected)
+        let ended = settle()
+        check(ended == expected, "stalled press \(round): front is \(ended), expected \(expected)")
         let after = diagnostics()
         check(after["switcherSessionActive"] as? Bool == false, "stalled press \(round): no switcher session left open")
         check(after["previewVisible"] as? Bool == false, "stalled press \(round): no switcher left on screen")
-        expected = expected == a ? b : a
     }
 
     print("-- two Tabs in one hold reach the third window")
-    let before = front()
-    chord(taps: 2, hold: 0.02)
-    pause(1.0)
-    let third = front()
-    check(third != before && third != (before == a ? b : a), "front is \(third), neither \(a) nor \(b)")
+    chord(taps: 2)
+    let third = settle()
+    check(third != a && third != b, "front is \(third), neither \(a) nor \(b)")
     check(diagnostics()["previewVisible"] as? Bool == false, "switcher closed afterwards")
 
     // Not a pass/fail check: with the old, uneven hand-off to the main thread
@@ -183,8 +222,8 @@ func switcherScenario() {
         let before = front()
         notify("stallMain", "0.4")
         pause(0.05)
-        chord(hold: 0.02)
-        pause(1.2)
+        chord()
+        pause(1.5)
         let after = diagnostics()
         let stuck = after["switcherSessionActive"] as? Bool == true || after["previewVisible"] as? Bool == true
         if stuck || front() == before { misbehaved += 1 }
@@ -213,33 +252,36 @@ func presenceScenario(virtualDisplayTool: String) {
         try? display.run()
         return display
     }
+    func logSize() -> Int { debugLog().utf8.count }
+    func log(since offset: Int) -> String { String(debugLog().utf8.dropFirst(offset)) ?? "" }
 
     let screensBefore = NSScreen.screens.count
+    let beforeAttach = logSize()
     var display = attach()
     pause(4)
     var count: UInt32 = 0
     CGGetOnlineDisplayList(0, nil, &count)
     check(Int(count) == screensBefore + 1, "a virtual display attached (\(count) displays online)")
-    pause(8) // the first repair pass for this change has run; later ones are cancelled by the lock
+    check(waitForLog("heal: checked", after: beforeAttach, timeout: 45), "with the user present, a repair pass follows the display change")
 
+    let beforeLock = logSize()
     notify("presence", "locked")
     pause(1)
-    let mark = debugLog().utf8.count
     display.terminate(); display.waitUntilExit()
     pause(3)
     display = attach()
     pause(3)
     display.terminate(); display.waitUntilExit()
     pause(15)
-    let whileAway = String(debugLog().utf8.dropFirst(mark)) ?? ""
+    let whileAway = log(since: beforeLock)
     check(whileAway.contains("user left"), "the injected lock was seen")
-    check(repairLines(in: whileAway).isEmpty, "no window repair ran while locked (\(repairLines(in: whileAway).count) lines)")
+    check(repairLines(in: whileAway).isEmpty, "no window repair ran while locked, across a detach, an attach and a detach (\(repairLines(in: whileAway).count) lines)")
 
+    let beforeUnlock = logSize()
     notify("presence", "unlocked")
-    pause(16) // a display missing on return delays the first pass to 12 s
-    let afterReturn = String(debugLog().utf8.dropFirst(mark)) ?? ""
-    check(afterReturn.contains("user returned"), "the unlock was seen")
-    check(afterReturn.contains("heal: checked"), "a repair pass ran after the unlock")
+    check(waitForLog("user returned", after: beforeUnlock, timeout: 5), "the unlock was seen")
+    check(waitForLog("heal scheduled after returned(displayMissing: true)", after: beforeUnlock, timeout: 5), "the return is treated as one with a display missing")
+    check(waitForLog("heal: checked", after: beforeUnlock, timeout: 60), "a repair pass ran after the unlock")
 }
 
 switch CommandLine.arguments.dropFirst().first {

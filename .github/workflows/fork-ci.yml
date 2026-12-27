@@ -64,7 +64,7 @@ jobs:
           source .github/fork-ci/xcode-args.sh
           xcodebuild test-without-building "${XCODE_ARGS[@]}" 2>&1 | tee test.log |
             grep -E 'error:|✘|✔ Suite|Suite .* (passed|failed)|Test run with|Test Suite .* (passed|failed)|Executed [0-9]+ tests|recorded an issue|\*\* TEST ' || true
-          grep -q '\*\* TEST SUCCEEDED \*\*' test.log
+          grep -Eq '\*\* TEST (EXECUTE )?SUCCEEDED \*\*' test.log
 
       - name: Crash reports
         if: failure()
