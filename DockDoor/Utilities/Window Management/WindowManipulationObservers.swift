@@ -225,9 +225,10 @@ class WindowManipulationObservers {
         Self.ensureObserver(for: app)
 
         let appAX = AXUIElementCreateApplication(app.processIdentifier)
+        let activatedAt = Date()
         axObserverWorkQueue.asyncAfter(deadline: .now() + 0.3) {
             if let focusedWindow = try? appAX.focusedWindow() {
-                WindowUtil.updateWindowDateTime(element: focusedWindow, app: app)
+                WindowUtil.updateWindowDateTime(element: focusedWindow, app: app, at: activatedAt)
             }
         }
     }
@@ -451,11 +452,12 @@ class WindowManipulationObservers {
         guard app.isActive else { return }
         updateDateTimeWorkItem?.cancel()
 
+        let observedAt = Date()
         let workItem = DispatchWorkItem {
             if app.isActive {
                 let appAX = AXUIElementCreateApplication(app.processIdentifier)
                 if let focusedWindow = try? appAX.focusedWindow() {
-                    WindowUtil.updateWindowDateTime(element: focusedWindow, app: app)
+                    WindowUtil.updateWindowDateTime(element: focusedWindow, app: app, at: observedAt)
                 }
             }
         }

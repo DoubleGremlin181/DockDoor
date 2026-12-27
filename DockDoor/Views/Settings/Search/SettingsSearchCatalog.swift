@@ -2197,11 +2197,20 @@ enum SettingsSearchCatalog {
         SettingsSearchItem(
             id: "support.debugLogging",
             title: String(localized: "Debug Logging"),
-            description: String(localized: "Capture performance metrics for troubleshooting"),
-            keywords: ["debug", "log", "logging", "performance", "troubleshoot"],
+            description: String(localized: "Records what DockDoor does (switcher, displays, window moves) to a log you can share when reporting a problem"),
+            keywords: ["debug", "log", "logging", "performance", "troubleshoot", "diagnose", "report", "share"],
             tab: "Support",
             section: String(localized: "Updates"),
             icon: "ant.fill"
+        ),
+        SettingsSearchItem(
+            id: "support.exportDiagnostics",
+            title: String(localized: "Export Diagnostics Report"),
+            description: String(localized: "The report is one text file saved to Downloads: displays, Spaces, window positions, settings and the recent log. It includes app names and window titles."),
+            keywords: ["debug", "log", "diagnostics", "report", "export", "share", "bug", "troubleshoot", "support"],
+            tab: "Support",
+            section: String(localized: "Updates"),
+            icon: "square.and.arrow.up"
         ),
     ]
 }
