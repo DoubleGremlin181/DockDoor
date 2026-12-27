@@ -70,11 +70,9 @@ jobs:
         if: failure()
         run: sleep 20 && .github/fork-ci/crash-reports.py
 
-      # Exploratory until the hosted image is known to grant Accessibility to
-      # what the job starts: reported, but not yet allowed to fail the run.
+      # The hosted images grant Accessibility, event posting and virtual
+      # displays to what a job starts, so the built app can be driven for real.
       - name: End-to-end checks
-        if: always()
-        continue-on-error: true
         run: .github/fork-ci/integration.sh build/ci.noindex/Build/Products/Debug/DockDoor.app
 
       - name: Upload logs
