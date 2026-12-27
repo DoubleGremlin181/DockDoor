@@ -20,6 +20,9 @@ swiftc -O itest.swift -o "$TOOLS/itest" || exit 2
 defaults write $DOMAIN launched -bool true
 defaults write $DOMAIN debugMode -bool true
 defaults write $DOMAIN enableWindowSwitcher -bool true
+# No update prompt in front of the test windows
+defaults write $DOMAIN SUEnableAutomaticChecks -bool false
+defaults write $DOMAIN SUHasLaunchedBefore -bool true
 pkill -x DockDoor
 sleep 1
 rm -f "$LOG" "$LOG.1"

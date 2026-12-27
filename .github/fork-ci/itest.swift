@@ -61,8 +61,9 @@ func windows(of owners: Set<String>? = nil) -> [Window] {
     }
 }
 
+/// The window in front of everything else, whichever app owns it
 func front() -> Int {
-    windows(of: ["TextEdit"]).first?.id ?? 0
+    windows().first?.id ?? 0
 }
 
 let source = CGEventSource(stateID: .hidSystemState)
@@ -193,7 +194,7 @@ func presenceScenario(virtualDisplayTool: String) {
     var count: UInt32 = 0
     CGGetOnlineDisplayList(0, nil, &count)
     check(Int(count) == screensBefore + 1, "a virtual display attached (\(count) displays online)")
-    pause(25) // every pass of the repair that this change schedules has run
+    pause(8) // the first repair pass for this change has run; later ones are cancelled by the lock
 
     notify("presence", "locked")
     pause(1)
@@ -209,7 +210,7 @@ func presenceScenario(virtualDisplayTool: String) {
     check(repairLines(in: whileAway).isEmpty, "no window repair ran while locked (\(repairLines(in: whileAway).count) lines)")
 
     notify("presence", "unlocked")
-    pause(9)
+    pause(16) // a display missing on return delays the first pass to 12 s
     let afterReturn = String(debugLog().utf8.dropFirst(mark)) ?? ""
     check(afterReturn.contains("user returned"), "the unlock was seen")
     check(afterReturn.contains("heal: checked"), "a repair pass ran after the unlock")
