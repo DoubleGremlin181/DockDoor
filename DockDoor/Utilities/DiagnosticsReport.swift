@@ -58,7 +58,7 @@ enum DiagnosticsReport {
         var size = model.count
         sysctlbyname("hw.model", &model, &size, nil, 0)
         return [
-            "bundle \(Bundle.main.bundleIdentifier ?? "?") version \(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?"))",
+            "bundle \(Bundle.main.bundleIdentifier ?? "?") version \(info["CFBundleShortVersionString"] as? String ?? "?") (\(info["CFBundleVersion"] as? String ?? "?"))",
             "macOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion) on \(String(cString: model))",
             "uptime \(Int(ProcessInfo.processInfo.systemUptime)) s",
             "accessibility \(AXIsProcessTrusted()) screen recording \(WindowUtil.hasScreenRecordingPermission())",
@@ -129,16 +129,21 @@ enum DiagnosticsReport {
         }
         lines.append("window \(windowID.map(String.init) ?? "?") role \((try? window.role()) ?? "?") subrole \((try? window.subrole()) ?? "?")")
         lines.append("frame: app \(DiagnosticsFormat.describe(appFrame)) window server \(DiagnosticsFormat.describe(server))")
-        lines.append("full screen \((try? window.isFullscreen()).map(String.init) ?? "?") spaces \(windowID?.cgsSpaces() ?? [])")
-        lines.append("zoom button \(zoomButton == nil ? "absent" : "present") enabled \(zoomEnabled.map(String.init) ?? "?") actions \((actionNames as? [String]) ?? [])")
+        let fullScreen = (try? window.isFullscreen()).map { "\($0)" } ?? "?"
+        let enabled = zoomEnabled.map { "\($0)" } ?? "?"
+        lines.append("full screen \(fullScreen) spaces \(windowID?.cgsSpaces() ?? [])")
+        lines.append("zoom button \(zoomButton == nil ? "absent" : "present") enabled \(enabled) actions \((actionNames as? [String]) ?? [])")
         return lines
     }
 
     private static func stackingLines() -> [String] {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
-        return list.filter { ($0[kCGWindowLayer as String] as? Int) == 0 }.prefix(60).map { entry in
-            let bounds = CGRect(cgWindowBounds: entry[kCGWindowBounds as String] as AnyObject?)
-            return "\(entry[kCGWindowNumber as String] ?? "?") \(entry[kCGWindowOwnerName as String] ?? "?") [\(entry[kCGWindowOwnerPID as String] ?? "?")] \(DiagnosticsFormat.describe(bounds))"
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: AnyObject]] else { return [] }
+        return list.filter { ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 }.prefix(60).map { entry in
+            let bounds = CGRect(cgWindowBounds: entry[kCGWindowBounds as String])
+            let number = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
+            let owner = entry[kCGWindowOwnerName as String] as? String ?? "?"
+            let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.intValue ?? 0
+            return "\(number) \(owner) [\(pid)] \(DiagnosticsFormat.describe(bounds))"
         }
     }
 

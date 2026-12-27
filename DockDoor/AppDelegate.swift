@@ -73,7 +73,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         MediaRemoteService.shared.activate()
         ScreenReservations.shared.start()
-        DebugLogger.log("Launch", details: "version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? "?") displays \(NSScreen.screens.map { "\($0.localizedName) \(Int($0.frame.width))x\(Int($0.frame.height))" })")
+        DebugLogger.log("Launch", details: "version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") displays \(NSScreen.screens.map { "\($0.localizedName) \(Int($0.frame.width))x\(Int($0.frame.height))" })")
 
         if !Defaults[.launched] {
             handleFirstTimeLaunch()
