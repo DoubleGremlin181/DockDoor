@@ -20,8 +20,10 @@ struct DisplayLayoutStoreTests {
     @Test func sameDesktopsInANewLoginSessionReplaceTheRecord() {
         var store = DisplayLayoutStore()
         store.note(record("LG", session: "login:1"))
-        #expect(!store.note(record("LG", session: "login:1")))
-        #expect(store.note(record("LG", session: "login:2")))
+        let sameSession = store.note(record("LG", session: "login:1"))
+        let newSession = store.note(record("LG", session: "login:2"))
+        #expect(!sameSession)
+        #expect(newSession)
         #expect(store.displays["LG"]?.sessionToken == "login:2")
     }
 
