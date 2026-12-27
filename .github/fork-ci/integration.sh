@@ -9,6 +9,7 @@
 set -uo pipefail
 
 APP=${1:?path to a debug DockDoor.app}
+APP=$(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")
 cd "$(dirname "$0")" || exit 2
 TOOLS=$(mktemp -d)
 DOMAIN=com.ethanbills.DockDoor.debug
