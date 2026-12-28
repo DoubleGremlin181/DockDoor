@@ -59,7 +59,7 @@ struct MediaControlsView: View {
     @Default(.showAppName) var showAppTitleData
     @Default(.showAppIconOnly) var showAppIconOnly
     @Default(.appNameStyle) var appNameStyle
-    @Default(.showAnimations) var showAnimations
+    @AnimationsEnabled var showAnimations
 
     @State private var appIcon: NSImage? = nil
     @State private var hoveringAppIcon: Bool = false
@@ -138,11 +138,6 @@ struct MediaControlsView: View {
             if !mediaInfo.title.isEmpty, hasAppeared {
                 withAnimation(showAnimations ? .smooth(duration: 0.3) : nil) {
                     artworkRotation += 360
-                }
-                if lyricsMode {
-                    Task {
-                        await mediaInfo.fetchLyricsIfNeeded(lyricsMode: lyricsMode)
-                    }
                 }
             }
             if !hasAppeared { hasAppeared = true }

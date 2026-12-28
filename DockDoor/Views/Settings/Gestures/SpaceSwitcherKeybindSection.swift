@@ -3,7 +3,6 @@ import Defaults
 import SwiftUI
 
 struct SpaceSwitcherKeybindSection: View {
-    @Default(.enableSpaceSwitcher) var enableSpaceSwitcher
     @Default(.spaceSwitcherMoveWindowKeyCode) var spaceSwitcherMoveWindowKeyCode
     @Default(.switcherBackwardKeyCode) var switcherBackwardKeyCode
     @Default(.windowSwitcherSelectionKeyCode) var selectionKeyCode
@@ -16,75 +15,40 @@ struct SpaceSwitcherKeybindSection: View {
         validate: KeybindConflicts.validateSpaceSwitcherKeybind
     )
 
+    private static let defaultKeybind = UserKeyBind(keyCode: 48, modifierFlags: Defaults[.Int64maskAlternate])
+
     var body: some View {
-        SettingsGroup(header: "Space Switcher Shortcuts") {
-            VStack(alignment: .leading, spacing: 12) {
-                if !enableSpaceSwitcher {
-                    SettingsWarningCallout("Space Switcher is disabled. Enable it in Space Switcher settings to use keyboard shortcuts.")
-                }
-
-                SwitcherShortcutEditor(
-                    model: keybindModel,
-                    defaultKeybind: UserKeyBind(keyCode: 48, modifierFlags: Defaults[.Int64maskAlternate]),
-                    caption: "A modifier key is required — hold it to keep the switcher open, release it to switch to the selected Space."
-                )
+        SettingsSection(
+            "Space Switcher Shortcuts",
+            footer: "The Backward Key, Selection Key, Vim Motions and the Fullscreen App Blacklist are shared with the Window Switcher."
+        ) {
+            SwitcherShortcutRows(model: keybindModel, defaultKeybind: Self.defaultKeybind)
                 .settingsSearchTarget("spaceSwitcher.keybind")
-                .disabled(!enableSpaceSwitcher)
-                .opacity(enableSpaceSwitcher ? 1.0 : 0.5)
+                .settingsAnnotation("A modifier key is required — hold it to keep the switcher open, release it to switch to the selected Space.")
 
-                Divider()
-
-                moveWindowKeySection
-                    .disabled(!enableSpaceSwitcher)
-                    .opacity(enableSpaceSwitcher ? 1.0 : 0.5)
-
-                Divider()
-
-                sharedKeysSection
-                    .disabled(!enableSpaceSwitcher)
-                    .opacity(enableSpaceSwitcher ? 1.0 : 0.5)
-            }
-            .settingsSearchTarget("gestures.spaceSwitcherKeybind")
-        }
-    }
-
-    // MARK: - Move Window Key
-
-    private var moveWindowKeySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Move Window Key")
-                Spacer()
-                KeyCaptureButton(keyCode: $spaceSwitcherMoveWindowKeyCode, validate: KeybindConflicts.validateSpaceMoveWindowKey, error: $moveWindowKeyError)
-                Button("Reset") { spaceSwitcherMoveWindowKeyCode = UInt16(kVK_ANSI_M) }
-                    .buttonStyle(.bordered)
+            LabeledContent("Move Window Key") {
+                HStack(spacing: 8) {
+                    KeyCaptureButton(keyCode: $spaceSwitcherMoveWindowKeyCode, validate: KeybindConflicts.validateSpaceMoveWindowKey, error: $moveWindowKeyError)
+                    SettingsResetButton(isModified: spaceSwitcherMoveWindowKeyCode != UInt16(kVK_ANSI_M)) {
+                        spaceSwitcherMoveWindowKeyCode = UInt16(kVK_ANSI_M)
+                    }
+                }
             }
             .settingsSearchTarget("spaceSwitcher.moveWindowKey")
+            .settingsAnnotation("While the switcher is open, press this key to move the active window to the selected Space.")
+
             if let moveWindowKeyError {
                 SettingsWarningCallout(verbatim: moveWindowKeyError, style: .error)
             }
-            Text("While the switcher is open, press this key to move the active window to the selected Space.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
-    }
 
-    // MARK: - Shared keys
-
-    private var sharedKeysSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Shared Keys").font(.headline)
-            Text("Configured under Window Switcher Shortcuts above; they apply to both switchers.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-
-            HStack(spacing: 16) {
-                sharedKey("Backward", value: KeyboardLabel.localizedKey(for: switcherBackwardKeyCode))
-                sharedKey("Select", value: KeyboardLabel.localizedKey(for: selectionKeyCode))
-                sharedKey("Vim Motions", value: enableVimMotions ? String(localized: "On") : String(localized: "Off"))
+            LabeledContent("Shared Keys") {
+                HStack(spacing: 12) {
+                    sharedKey("Backward", value: KeyboardLabel.localizedKey(for: switcherBackwardKeyCode))
+                    sharedKey("Select", value: KeyboardLabel.localizedKey(for: selectionKeyCode))
+                    sharedKey("Vim Motions", value: enableVimMotions ? String(localized: "On") : String(localized: "Off"))
+                }
             }
-
-            SettingsNote(icon: "rectangle.slash", text: "The Fullscreen App Blacklist also applies to the Space Switcher shortcut.")
+            .settingsSearchTarget("gestures.spaceSwitcherKeybind")
         }
     }
 
@@ -92,7 +56,7 @@ struct SpaceSwitcherKeybindSection: View {
         HStack(spacing: 6) {
             Text(label)
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundStyle(.secondary)
             KeyCapView(text: value, symbol: nil)
         }
     }

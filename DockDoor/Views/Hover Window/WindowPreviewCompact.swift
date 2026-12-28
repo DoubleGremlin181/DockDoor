@@ -5,7 +5,8 @@ struct WindowPreviewCompact: View, Equatable {
     let windowInfo: WindowInfo
     let index: Int
     let dockPosition: DockPosition
-    let uniformCardRadius: Bool
+    let bestGuessMonitor: NSScreen
+    let width: CGFloat
     let handleWindowAction: (WindowAction) -> Void
     let isSelected: Bool
     let windowSwitcherActive: Bool
@@ -18,6 +19,7 @@ struct WindowPreviewCompact: View, Equatable {
     var spaceNumber: Int? = nil
 
     @State private var isHovering = false
+    @State private var hoverAction = PreviewHoverActionController()
 
     private var isHighlighted: Bool {
         isSelected || (!windowSwitcherActive && isHovering)
@@ -25,7 +27,7 @@ struct WindowPreviewCompact: View, Equatable {
 
     static func == (l: Self, r: Self) -> Bool {
         l.index == r.index && l.isSelected == r.isSelected
-            && l.uniformCardRadius == r.uniformCardRadius
+            && l.width == r.width
             && l.windowSwitcherActive == r.windowSwitcherActive
             && l.appearance == r.appearance
             && l.windowInfo.viewSnapshot == r.windowInfo.viewSnapshot
@@ -47,7 +49,7 @@ struct WindowPreviewCompact: View, Equatable {
 
     private var windowTitle: String? {
         let title = windowInfo.windowName ?? ""
-        if title.isEmpty || title == appName {
+        if title.allSatisfy(\.isWhitespace) || title == appName {
             return nil
         }
         return title
@@ -61,9 +63,9 @@ struct WindowPreviewCompact: View, Equatable {
               appearance.trafficLightVisibility != .never
         else { return nil }
         if windowInfo.isMinimized {
-            return "Minimized"
+            return String(localized: "Minimized", comment: "Window state badge")
         } else if windowInfo.isHidden {
-            return "Hidden"
+            return String(localized: "Hidden", comment: "Window state badge")
         }
         return nil
     }
@@ -76,8 +78,9 @@ struct WindowPreviewCompact: View, Equatable {
             return appearance.showWindowlessAppQuitButton
         }
 
-        return windowInfo.closeButton != nil &&
-            (!appearance.showMinimizedHiddenLabels || (!windowInfo.isMinimized && !windowInfo.isHidden))
+        guard windowInfo.closeButton != nil else { return false }
+        let distinguished = appearance.showMinimizedHiddenLabels && (windowInfo.isMinimized || windowInfo.isHidden)
+        return appearance.showControlsOnMinimizedHidden || !distinguished
     }
 
     private var enabledTrafficLightButtons: Set<WindowAction> {
@@ -87,17 +90,19 @@ struct WindowPreviewCompact: View, Equatable {
     var body: some View {
         HStack(spacing: 10) {
             // App icon
-            if let appIcon = windowInfo.app.icon {
-                Image(nsImage: appIcon)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: appearance.compactModeItemSize.iconSize, height: appearance.compactModeItemSize.iconSize)
-            } else {
-                Image(systemName: "app.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: appearance.compactModeItemSize.iconSize, height: appearance.compactModeItemSize.iconSize)
-                    .foregroundStyle(.secondary)
+            if !appearance.compactModeHideAppIcons {
+                if let appIcon = windowInfo.app.icon {
+                    Image(nsImage: appIcon)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: appearance.compactModeItemSize.iconSize, height: appearance.compactModeItemSize.iconSize)
+                } else {
+                    Image(systemName: "app.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: appearance.compactModeItemSize.iconSize, height: appearance.compactModeItemSize.iconSize)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             if appearance.showAppHeader {
@@ -125,7 +130,7 @@ struct WindowPreviewCompact: View, Equatable {
                     displayMode: appearance.trafficLightVisibility,
                     hoveringOverParentWindow: isSelected || isHovering,
                     onWindowAction: handleWindowAction,
-                    pillStyling: true,
+                    pillStyling: !appearance.disableDockStyleTrafficLights,
                     mockPreviewActive: mockPreviewActive,
                     enabledButtons: enabledTrafficLightButtons,
                     useMonochrome: appearance.useMonochromeTrafficLights,
@@ -135,10 +140,11 @@ struct WindowPreviewCompact: View, Equatable {
             }
         }
         .padding(.vertical, 8)
-        .frame(width: appearance.previewWidth, height: appearance.compactModeItemSize.rowHeight, alignment: .leading)
+        .padding(.leading, appearance.compactModeHideAppIcons ? 10 : 0)
+        .frame(width: width, height: appearance.compactModeItemSize.rowHeight, alignment: .leading)
         .clipped()
         .background {
-            let cornerRadius = uniformCardRadius ? CardRadius.base + (CardRadius.innerPadding * appearance.globalPaddingMultiplier) : CardRadius.fallback
+            let cornerRadius = appearance.radii.card
 
             if !appearance.hidePreviewCardBackground {
                 BlurView(cornerRadius: cornerRadius, appearance: backgroundAppearance)
@@ -185,11 +191,17 @@ struct WindowPreviewCompact: View, Equatable {
 
             switch phase {
             case let .active(location):
-                if !isHovering { setHoverState(true) }
+                if !isHovering {
+                    setHoverState(true)
+                    if !windowSwitcherActive { beginHoverAction() }
+                }
                 if windowSwitcherActive { onHoverIndexChange?(index, location) }
             case .ended:
                 if windowSwitcherActive { onHoverIndexChange?(nil, nil) }
-                if isHovering { setHoverState(false) }
+                if isHovering {
+                    setHoverState(false)
+                    hoverAction.cancel()
+                }
             }
         }
         .windowPreviewInteractions(
@@ -197,10 +209,31 @@ struct WindowPreviewCompact: View, Equatable {
             windowSwitcherActive: windowSwitcherActive,
             dockPosition: dockPosition,
             useCompactMode: true,
-            handleWindowAction: handleWindowAction,
-            onTap: onTap
+            handleWindowAction: { action in
+                hoverAction.cancel()
+                handleWindowAction(action)
+            },
+            onTap: {
+                hoverAction.cancel()
+                onTap?()
+            }
         )
         .allowsHitTesting(!mockPreviewActive)
+        .onDisappear {
+            hoverAction.cancel()
+        }
+    }
+
+    private func beginHoverAction() {
+        guard !windowInfo.isWindowlessApp else { return }
+        hoverAction.begin(appearance.previewHoverAction, after: appearance.tapEquivalentInterval, windowInfo: windowInfo, screen: bestGuessMonitor) {
+            PreviewHoverActionController.activate(
+                windowInfo,
+                keepPreview: appearance.keepPreviewOnHoverActivation,
+                handleWindowAction: handleWindowAction,
+                onTap: onTap
+            )
+        }
     }
 }
 

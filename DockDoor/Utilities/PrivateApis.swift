@@ -24,10 +24,6 @@ let kAXFullscreenAttribute = "AXFullScreen"
 @_silgen_name("CoreDockGetOrientationAndPinning")
 func CoreDockGetOrientationAndPinning(_ outOrientation: UnsafeMutablePointer<Int32>, _ outPinning: UnsafeMutablePointer<Int32>)
 
-// Toggles the Dock's auto-hide state
-@_silgen_name("CoreDockSetAutoHideEnabled")
-func CoreDockSetAutoHideEnabled(_ flag: Bool)
-
 // Retrieves the current auto-hide state of the Dock
 @_silgen_name("CoreDockGetAutoHideEnabled")
 func CoreDockGetAutoHideEnabled() -> Bool
@@ -147,6 +143,18 @@ typealias SLSWindowIsOrderedInType = @convention(c) (
     UnsafeMutablePointer<Bool>
 ) -> CGError
 
+typealias SLSGetWindowBoundsType = @convention(c) (
+    CGSConnectionID,
+    CGWindowID,
+    UnsafeMutablePointer<CGRect>
+) -> CGError
+
+typealias SLSProcessAssignToSpaceType = @convention(c) (
+    CGSConnectionID,
+    pid_t,
+    CGSSpaceID
+) -> CGError
+
 private var skyLightHandle: UnsafeMutableRawPointer?
 private var setFrontProcessPtr: SLPSSetFrontProcessWithOptionsType?
 private var postEventRecordPtr: SLPSPostEventRecordToType?
@@ -154,6 +162,8 @@ private var managedDisplaySetCurrentSpacePtr: SLSManagedDisplaySetCurrentSpaceTy
 private var managedDisplayIsAnimatingPtr: SLSManagedDisplayIsAnimatingType?
 private var copyWindowsWithOptionsPtr: SLSCopyWindowsWithOptionsAndTagsType?
 private var windowIsOrderedInPtr: SLSWindowIsOrderedInType?
+private var getWindowBoundsPtr: SLSGetWindowBoundsType?
+private var processAssignToSpacePtr: SLSProcessAssignToSpaceType?
 
 private func loadSkyLightFunctions() {
     guard skyLightHandle == nil else { return }
@@ -176,6 +186,14 @@ private func loadSkyLightFunctions() {
 
     if let symbol = dlsym(handle, "SLSWindowIsOrderedIn") {
         windowIsOrderedInPtr = unsafeBitCast(symbol, to: SLSWindowIsOrderedInType.self)
+    }
+
+    if let symbol = dlsym(handle, "SLSGetWindowBounds") {
+        getWindowBoundsPtr = unsafeBitCast(symbol, to: SLSGetWindowBoundsType.self)
+    }
+
+    if let symbol = dlsym(handle, "SLSProcessAssignToSpace") {
+        processAssignToSpacePtr = unsafeBitCast(symbol, to: SLSProcessAssignToSpaceType.self)
     }
 
     if let symbol = dlsym(handle, "SLSManagedDisplaySetCurrentSpace") {
@@ -242,6 +260,24 @@ func SLSWindowIsOrderedIn(_ wid: CGWindowID) -> Bool? {
     var isOrderedIn = false
     guard fn(CGSMainConnectionID(), wid, &isOrderedIn) == .success else { return nil }
     return isOrderedIn
+}
+
+/// The window's real frame; CGWindowList and ScreenCaptureKit report the shrunken thumbnail for windows in the Stage Manager strip.
+func SLSGetWindowBounds(_ wid: CGWindowID) -> CGRect? {
+    loadSkyLightFunctions()
+    guard let fn = getWindowBoundsPtr else { return nil }
+    var bounds = CGRect.zero
+    guard fn(CGSMainConnectionID(), wid, &bounds) == .success else { return nil }
+    return bounds
+}
+
+func SLSProcessAssignToSpace(_ pid: pid_t, _ spaceID: CGSSpaceID) -> Bool {
+    loadSkyLightFunctions()
+    guard let fn = processAssignToSpacePtr else {
+        DebugLogger.log("SLSProcessAssignToSpace", details: "Symbol unavailable")
+        return false
+    }
+    return fn(CGSMainConnectionID(), pid, spaceID) == .success
 }
 
 func SLSMoveWindowsToManagedSpace(_ windowIDs: [CGWindowID], _ spaceID: CGSSpaceID) -> Bool {

@@ -19,7 +19,15 @@ struct WindowPreviewInteractionModifier: ViewModifier {
     @Default(.dockSwipeTowardsDockAction) private var dockSwipeTowardsDockAction
     @Default(.dockSwipeAwayFromDockAction) private var dockSwipeAwayFromDockAction
 
+    // Dragging
+    @Default(.enableDockPreviewDragging) private var enableDockPreviewDragging
+    @Default(.aeroShakeAction) private var aeroShakeAction
+
     @State private var suppressTap = false
+
+    private var forgivesClickMovement: Bool {
+        !windowSwitcherActive && !enableDockPreviewDragging && aeroShakeAction == .none
+    }
 
     func body(content: Content) -> some View {
         content
@@ -39,6 +47,14 @@ struct WindowPreviewInteractionModifier: ViewModifier {
                 guard !suppressTap else { return }
                 handleWindowTap()
             }
+            .gesture(
+                DragGesture(minimumDistance: 3)
+                    .onEnded { value in
+                        guard !suppressTap, hypot(value.translation.width, value.translation.height) < 30 else { return }
+                        handleWindowTap()
+                    },
+                including: forgivesClickMovement ? .all : .subviews
+            )
             .contextMenu {
                 WindowActionsMenuContent(windowInfo: windowInfo, handleWindowAction: handleWindowAction)
             }
@@ -100,9 +116,6 @@ struct WindowPreviewInteractionModifier: ViewModifier {
     // MARK: - Tap Handling
 
     private func handleWindowTap() {
-        // Avoid activating the target while the temporarily pinned Dock reduces the usable screen area.
-        SharedPreviewWindowCoordinator.activeInstance?.restoreDockAutoHideState()
-
         if NSEvent.modifierFlags.contains(.shift) {
             WindowUtil.activateAndOpenNewWindow(app: windowInfo.app)
             onTap?()
@@ -118,12 +131,20 @@ struct WindowPreviewInteractionModifier: ViewModifier {
             onTap?()
         } else if windowInfo.isMinimized {
             handleWindowAction(.minimize)
+            warpMouseIfNeeded()
         } else if windowInfo.isHidden {
             handleWindowAction(.hide)
+            warpMouseIfNeeded()
         } else {
             windowInfo.bringToFront()
+            warpMouseIfNeeded()
             onTap?()
         }
+    }
+
+    private func warpMouseIfNeeded() {
+        guard !windowSwitcherActive, dockPosition != .cmdTab else { return }
+        windowInfo.warpMouseToCenterIfNeeded(mode: Defaults[.dockPreviewMouseFollowsFocusMode])
     }
 }
 

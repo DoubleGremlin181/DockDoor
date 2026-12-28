@@ -13,6 +13,8 @@ let roughWidthCap = optimisticScreenSizeWidth / 3
 let spotifyAppIdentifier = "com.spotify.client"
 let appleMusicAppIdentifier = "com.apple.Music"
 let calendarAppIdentifier = "com.apple.iCal"
+let dockAppIdentifier = "com.apple.dock"
+let finderAppIdentifier = "com.apple.finder"
 
 @MainActor func isMediaApp(_ bundleIdentifier: String?) -> Bool {
     guard let bundleId = bundleIdentifier else { return false }
@@ -33,7 +35,7 @@ extension Defaults.Keys {
     static let hoverWindowOpenDelay = Key<CGFloat>("openDelay", default: 0.2)
     static let useDelayOnlyForInitialOpen = Key<Bool>("useDelayOnlyForInitialOpen", default: false)
     static let anchorDockPreviewPosition = Key<Bool>("anchorDockPreviewPosition", default: true)
-    static let preventDockHide = Key<Bool>("preventDockHide", default: false)
+    static let preventDockHide = Key<Bool>("preventDockHide", default: true)
     static let preventSwitcherHide = Key<Bool>("preventSwitcherHide", default: false)
     static let requireShiftTabToGoBack = Key<Bool>("requireShiftTabToGoBack", default: false)
     static let switcherBackwardKeyCode = Key<UInt16>("switcherBackwardKeyCode", default: 56)
@@ -42,6 +44,9 @@ extension Defaults.Keys {
     static let restoreAllMinimizedWindowsOnDockClick = Key<Bool>("restoreAllMinimizedWindowsOnDockClick", default: true)
     static let enableCmdRightClickQuit = Key<Bool>("enableCmdRightClickQuit", default: true)
     static let quitAppOnWindowClose = Key<Bool>("quitAppOnWindowClose", default: false)
+    static let quitAppOnWindowCloseExcludedApps = Key<[String]>("quitAppOnWindowCloseExcludedApps", default: [])
+    static let quitAppOnWindowCloseScope = Key<QuitOnWindowCloseScope>("quitAppOnWindowCloseScope", default: .allExceptSelected)
+    static let quitAppOnWindowCloseIncludedApps = Key<[String]>("quitAppOnWindowCloseIncludedApps", default: [])
     static let enableDockScrollGesture = Key<Bool>("enableDockScrollGesture", default: false)
     static let enableTitleBarScrollGesture = Key<Bool>("enableTitleBarScrollGesture", default: false)
     static let titleBarScrollCenteredWindowScale = Key<CGFloat>("titleBarScrollCenteredWindowScale", default: 0.8)
@@ -76,6 +81,7 @@ extension Defaults.Keys {
     static let livePreviewStreamKeepAlive = Key<Int>("livePreviewStreamKeepAlive", default: 0)
 
     static let uniformCardRadius = Key<Bool>("uniformCardRadius", default: true)
+    static let previewCornerRadius = Key<CGFloat>("previewCornerRadius", default: 20)
     static let allowDynamicImageSizing = Key<Bool>("allowDynamicImageSizing", default: false)
     static let tapEquivalentInterval = Key<CGFloat>("tapEquivalentInterval", default: 1.5)
     static let fadeOutDuration = Key<CGFloat>("fadeOutDuration", default: 0.4)
@@ -84,6 +90,7 @@ extension Defaults.Keys {
     static let previewHoverAction = Key<PreviewHoverAction>("previewHoverAction", default: .none)
     static let keepPreviewOnHoverActivation = Key<Bool>("keepPreviewOnHoverActivation", default: false)
     static let aeroShakeAction = Key<AeroShakeAction>("aeroShakeAction", default: .none)
+    static let enableDockPreviewDragging = Key<Bool>("enableDockPreviewDragging", default: true)
 
     static let showSpecialAppControls = Key<Bool>("showSpecialAppControls", default: true)
     static let enableMediaWidget = Key<Bool>("enableMediaWidget", default: true)
@@ -110,6 +117,7 @@ extension Defaults.Keys {
     static let gradientColorPalette = Key<GradientColorPaletteSettings>("gradientColorPalette", default: .init())
     static let enableWindowSwitcher = Key<Bool>("enableWindowSwitcher", default: true)
     static let instantWindowSwitcher = Key<Bool>("instantWindowSwitcher", default: false)
+    static let windowSwitcherOpenDelay = Key<CGFloat>("windowSwitcherOpenDelay", default: 0.1)
     static let enableDockPreviews = Key<Bool>("enableDockPreviews", default: true)
     static let dockPreviewActivationMode = Key<DockPreviewActivationMode>("dockPreviewActivationMode", default: .hover)
     static let dockPreviewActivationModifier = Key<DockPreviewActivationModifier>("dockPreviewActivationModifier", default: .option)
@@ -137,6 +145,9 @@ extension Defaults.Keys {
     static let searchTriggerKey = Key<UInt16>("searchTriggerKey", default: UInt16(kVK_ANSI_Slash))
     static let compactModeTitleFormat = Key<CompactModeTitleFormat>("compactModeTitleFormat", default: .appNameAndTitle)
     static let compactModeItemSize = Key<CompactModeItemSize>("compactModeItemSize", default: .medium)
+    static let compactModeWidth = Key<CGFloat>("compactModeWidth", default: 0)
+    static let compactModeRowSpacing = Key<CGFloat>("compactModeRowSpacing", default: 4)
+    static let compactModeHideAppIcons = Key<Bool>("compactModeHideAppIcons", default: false)
     static let compactModeHideTrafficLights = Key<Bool>("compactModeHideTrafficLights", default: false)
     static let showWindowlessAppQuitButton = Key<Bool>("showWindowlessAppQuitButton", default: true)
 
@@ -146,6 +157,7 @@ extension Defaults.Keys {
     static let cmdTabCompactThreshold = Key<Int>("cmdTabCompactThreshold", default: 0)
     static let searchFuzziness = Key<Int>("searchFuzziness", default: 3)
     static let useClassicWindowOrdering = Key<Bool>("useClassicWindowOrdering", default: true)
+    static let startOnLastWindowWhenOpeningBackward = Key<Bool>("startOnLastWindowWhenOpeningBackward", default: false)
     static let includeHiddenWindowsInSwitcher = Key<Bool>("includeHiddenWindowsInSwitcher", default: true)
     static let includeHiddenWindowsInDockPreview = Key<Bool>("includeHiddenWindowsInDockPreview", default: true)
     static let includeHiddenWindowsInCmdTab = Key<Bool>("includeHiddenWindowsInCmdTab", default: true)
@@ -158,6 +170,7 @@ extension Defaults.Keys {
     static let groupAppInstancesInDock = Key<Bool>("groupAppInstancesInDock", default: true)
     static let collapseNativeTabsIntoSingleWindow = Key<Bool>("collapseNativeTabsIntoSingleWindow", default: false)
     static let showMenuBarIcon = Key<Bool>("showMenuBarIcon", default: true)
+    static let showSettingsDescriptions = Key<Bool>("showSettingsDescriptions", default: true)
     static let hideDockDoorProBanner = Key<Bool>("hideDockDoorProBanner", default: false)
     static let raisedWindowLevel = Key<Bool>("raisedWindowLevel", default: true)
     static let launched = Key<Bool>("launched", default: false)
@@ -202,6 +215,9 @@ extension Defaults.Keys {
     static let hidePreviewCardBackground = Key<Bool>("hidePreviewCardBackground", default: false)
     static let hideHoverContainerBackground = Key<Bool>("hideHoverContainerBackground", default: false)
     static let hideWidgetContainerBackground = Key<Bool>("hideWidgetContainerBackground", default: false)
+    static let showPreviewShadow = Key<Bool>("showPreviewShadow", default: false)
+    static let previewShadowRadius = Key<CGFloat>("previewShadowRadius", default: 8)
+    static let previewShadowOpacity = Key<CGFloat>("previewShadowOpacity", default: 0.2)
     static let useOpaquePreviewBackground = Key<Bool>("useOpaquePreviewBackground", default: false)
     static let customBackgroundColor = Key<Color?>("customBackgroundColor", default: nil)
     static let appAppearanceMode = Key<AppAppearanceMode>("appAppearanceMode", default: .system)
@@ -236,11 +252,13 @@ extension Defaults.Keys {
     static let useMonochromeTrafficLights = Key<Bool>("useMonochromeTrafficLights", default: false)
     static let trafficLightButtonScale = Key<CGFloat>("trafficLightButtonScale", default: 1.0)
     static let showMinimizedHiddenLabels = Key<Bool>("showMinimizedHiddenLabels", default: true)
+    static let showControlsOnMinimizedHidden = Key<Bool>("showControlsOnMinimizedHidden", default: true)
     static let showSpaceNumber = Key<Bool>("showSpaceNumber", default: false)
 
     // MARK: - Window Switcher Appearance Settings
 
     static let switcherShowAppHeader = Key<Bool>("switcherShowAppHeader", default: true)
+    static let switcherShowAppName = Key<Bool>("switcherShowAppName", default: true)
     static let switcherShowWindowTitle = Key<Bool>("switcherShowWindowTitle", default: true)
     static let switcherWindowTitleVisibility = Key<WindowTitleVisibility>("switcherWindowTitleVisibility", default: .alwaysVisible)
     static let switcherAppIconSize = Key<CGFloat>("switcherAppIconSize", default: 0)
@@ -288,11 +306,14 @@ extension Defaults.Keys {
     // MARK: - Mouse Follows Focus
 
     static let mouseFollowsFocusMode = Key<MouseFollowsFocusMode>("mouseFollowsFocusMode", default: .never)
+    static let dockPreviewMouseFollowsFocusMode = Key<MouseFollowsFocusMode>("dockPreviewMouseFollowsFocusMode", default: .never)
 
     // MARK: - Window Switcher Filters
 
     static let limitSwitcherToFrontmostApp = Key<Bool>("limitSwitcherToFrontmostApp", default: false)
+    static let excludeFrontmostAppFromSwitcher = Key<Bool>("excludeFrontmostAppFromSwitcher", default: false)
     static let fullscreenAppBlacklist = Key<[String]>("fullscreenAppBlacklist", default: [])
+    static let blacklistAppliesOutsideFullscreen = Key<Bool>("blacklistAppliesOutsideFullscreen", default: false)
 
     // MARK: - Filters
 
@@ -302,6 +323,7 @@ extension Defaults.Keys {
     static let groupedAppsInSwitcher = Key<[String]>("groupedAppsInSwitcher", default: [])
     static let customAppDirectories = Key<[String]>("customAppDirectories", default: [])
     static let filteredCalendarIdentifiers = Key<[String]>("filteredCalendarIdentifiers", default: [])
+    static let calendarEventRange = Key<CalendarEventRange>("calendarEventRange", default: .today)
     static let hasSeenCmdTabFocusHint = Key<Bool>("hasSeenCmdTabFocusHint", default: false)
     static let disableImagePreview = Key<Bool>("disableImagePreview", default: false)
     static let lastKnownScreenRecordingPermission = Key<Bool>("lastKnownScreenRecordingPermission", default: false)
@@ -318,6 +340,7 @@ extension Defaults.Keys {
     static let activeAppIndicatorLength = Key<CGFloat>("activeAppIndicatorLength", default: 40.0)
     static let activeAppIndicatorShift = Key<CGFloat>("activeAppIndicatorShift", default: 0.0)
     static let activeAppIndicatorStyle = Key<ActiveAppIndicatorStyle>("activeAppIndicatorStyle", default: .bar)
+    static let activeAppIndicatorHighlightFrontmost = Key<Bool>("activeAppIndicatorHighlightFrontmost", default: true)
 
     // MARK: - Trackpad Gestures
 
@@ -333,14 +356,27 @@ extension Defaults.Keys {
     static let switcherSwipeUpAction = Key<WindowAction>("switcherSwipeUpAction", default: .maximize)
     static let switcherSwipeDownAction = Key<WindowAction>("switcherSwipeDownAction", default: .minimize)
 
+    // Trackpad swipe that opens the window switcher from anywhere
+    static let enableTrackpadSwitcherSwipe = Key<Bool>("enableTrackpadSwitcherSwipe", default: false)
+    static let trackpadSwitcherSwipeFingers = Key<Int>("trackpadSwitcherSwipeFingers", default: 3)
+    static let trackpadSwitcherSwipeDirection = Key<TrackpadSwipeDirection>("trackpadSwitcherSwipeDirection", default: .horizontal)
+    static let trackpadSwitcherSwipeSensitivity = Key<CGFloat>("trackpadSwitcherSwipeSensitivity", default: 1)
+
+    // MARK: - Window Gestures
+
+    static let enableWindowGestures = Key<Bool>("enableWindowGestures", default: false)
+    static let windowGesturesDisabled = Key<Set<WindowGesture>>("windowGesturesDisabled", default: [])
+    static let windowGestureSensitivity = Key<CGFloat>("windowGestureSensitivity", default: 1)
+    static let windowGestureHaptics = Key<Bool>("windowGestureHaptics", default: true)
+    static let windowGestureLivePreview = Key<Bool>("windowGestureLivePreview", default: true)
+    static let customDockReservationEdge = Key<ScreenReservationEdge>("customDockReservationEdge", default: .none)
+    static let customDockReservationThickness = Key<CGFloat>("customDockReservationThickness", default: 70)
+
     // MARK: - Middle Click Action
 
     static let middleClickAction = Key<WindowAction>("middleClickAction", default: .close)
 
-    // MARK: - Window Switcher Keyboard Shortcuts (Cmd+key)
-
-    // Each shortcut has a key code (the letter/key) and an action
-    // The Cmd modifier is always required - only the key is customizable
+    // MARK: - Window Preview Keyboard Shortcuts
 
     static let cmdShortcut1Key = Key<UInt16>("cmdShortcut1Key", default: UInt16(kVK_ANSI_W))
     static let cmdShortcut1Action = Key<WindowAction>("cmdShortcut1Action", default: .close)
@@ -360,6 +396,7 @@ extension Defaults.Keys {
     static let alternateKeybindKey = Key<UInt16>("alternateKeybindKey", default: 0)
     static let alternateKeybindModifierFlags = Key<Int>("alternateKeybindModifierFlags", default: 0)
     static let alternateKeybindMode = Key<SwitcherInvocationMode>("alternateKeybindMode", default: .activeAppOnly)
+    static let additionalAlternateKeybinds = Key<[AlternateKeybind]>("additionalAlternateKeybinds", default: [])
 }
 
 enum ActiveAppIndicatorStyle: String, CaseIterable, Defaults.Serializable {
@@ -561,6 +598,42 @@ enum WindowSwitcherPlacementStrategy: String, CaseIterable, Defaults.Serializabl
         case .pinnedToScreen:
             String(localized: "Pinned to screen", comment: "Window switcher placement option")
         }
+    }
+}
+
+enum SwitcherInitialSelection: CaseIterable, Identifiable {
+    case first
+    case second
+    case secondOrLast
+
+    var id: Self { self }
+
+    var localizedName: String {
+        switch self {
+        case .first:
+            String(localized: "First", comment: "Initial window selection option")
+        case .second:
+            String(localized: "Second", comment: "Initial window selection option")
+        case .secondOrLast:
+            String(localized: "Second/Last", comment: "Initial window selection option")
+        }
+    }
+
+    init(useClassicWindowOrdering: Bool, startOnLastWindowWhenOpeningBackward: Bool) {
+        if !useClassicWindowOrdering {
+            self = .first
+        } else {
+            self = startOnLastWindowWhenOpeningBackward ? .secondOrLast : .second
+        }
+    }
+
+    var usesClassicWindowOrdering: Bool { self != .first }
+    var startsOnLastWindowWhenOpeningBackward: Bool { self == .secondOrLast }
+
+    static func initialIndex(windowCount: Int, useClassicWindowOrdering: Bool, startsOnLastWindow: Bool, includesActiveWindow: Bool) -> Int {
+        guard windowCount >= 2 else { return windowCount - 1 }
+        if startsOnLastWindow { return windowCount - 1 }
+        return useClassicWindowOrdering && includesActiveWindow ? 1 : 0
     }
 }
 
@@ -766,6 +839,7 @@ enum AeroShakeAction: String, CaseIterable, Defaults.Serializable {
 enum DockClickAction: String, CaseIterable, Defaults.Serializable {
     case minimize
     case hide
+    case showPreviews
 
     var localizedName: String {
         switch self {
@@ -773,12 +847,29 @@ enum DockClickAction: String, CaseIterable, Defaults.Serializable {
             String(localized: "Minimize windows", comment: "Dock click action option")
         case .hide:
             String(localized: "Hide application", comment: "Dock click action option")
+        case .showPreviews:
+            String(localized: "Show window previews", comment: "Dock click action option")
+        }
+    }
+}
+
+enum QuitOnWindowCloseScope: String, CaseIterable, Defaults.Serializable {
+    case allExceptSelected
+    case onlySelected
+
+    var localizedName: String {
+        switch self {
+        case .allExceptSelected:
+            String(localized: "All apps except selected", comment: "Quit on last window close scope option")
+        case .onlySelected:
+            String(localized: "Only selected apps", comment: "Quit on last window close scope option")
         }
     }
 }
 
 enum DockPreviewActivationMode: String, CaseIterable, Defaults.Serializable {
     case hover
+    case click
     case middleClick
     case modifierClick
 
@@ -786,6 +877,8 @@ enum DockPreviewActivationMode: String, CaseIterable, Defaults.Serializable {
         switch self {
         case .hover:
             String(localized: "Hover", comment: "Dock preview activation mode option")
+        case .click:
+            String(localized: "Click", comment: "Dock preview activation mode option")
         case .middleClick:
             String(localized: "Middle Click", comment: "Dock preview activation mode option")
         case .modifierClick:
@@ -846,6 +939,34 @@ enum MediaDetectionMode: String, CaseIterable, Defaults.Serializable {
             String(localized: "Shows controls for whichever app is currently playing — browsers, third-party players, etc. Only one source is active at a time.", comment: "Media detection mode description")
         case .appleScriptOnly:
             String(localized: "Only shows controls for Spotify and Apple Music. Each app gets its own controls that work independently, even when other apps are playing audio.", comment: "Media detection mode description")
+        }
+    }
+}
+
+enum CalendarEventRange: String, CaseIterable, Defaults.Serializable {
+    case today
+    case upcoming
+
+    var localizedName: String {
+        switch self {
+        case .today:
+            String(localized: "Today", comment: "Calendar event range option")
+        case .upcoming:
+            String(localized: "Upcoming", comment: "Calendar event range option")
+        }
+    }
+}
+
+enum TrackpadSwipeDirection: String, CaseIterable, Defaults.Serializable {
+    case horizontal
+    case vertical
+
+    var localizedName: String {
+        switch self {
+        case .horizontal:
+            String(localized: "Left or right", comment: "Trackpad swipe direction option")
+        case .vertical:
+            String(localized: "Up or down", comment: "Trackpad swipe direction option")
         }
     }
 }
@@ -978,6 +1099,7 @@ enum FolderWidgetSortOrder: String, CaseIterable, Defaults.Serializable {
 enum WindowPreviewSortOrder: String, CaseIterable, Defaults.Serializable, Identifiable {
     case recentlyUsed
     case creationOrder
+    case screenPosition
     case alphabeticalByTitle
     case alphabeticalByAppName
 
@@ -989,6 +1111,8 @@ enum WindowPreviewSortOrder: String, CaseIterable, Defaults.Serializable, Identi
             String(localized: "Recently used", comment: "Window preview sort order option")
         case .creationOrder:
             String(localized: "Creation order (fixed)", comment: "Window preview sort order option")
+        case .screenPosition:
+            String(localized: "Screen position (left to right)", comment: "Window preview sort order option")
         case .alphabeticalByTitle:
             String(localized: "Alphabetical by title", comment: "Window preview sort order option")
         case .alphabeticalByAppName:
@@ -1081,13 +1205,22 @@ enum SpaceSwitcherPreviewStyle: String, CaseIterable, Defaults.Serializable, Ide
     }
 }
 
-enum SwitcherInvocationMode: String, CaseIterable, Defaults.Serializable, Identifiable {
+enum SwitcherInvocationMode: String, CaseIterable, Codable, Defaults.Serializable, Defaults.PreferRawRepresentable, Identifiable {
     case allWindows
     case activeAppOnly
+    case otherAppsOnly
     case currentSpaceOnly
     case activeAppCurrentSpace
+    case minimizedOrHiddenOnly
 
     var id: String { rawValue }
+
+    func excludesActiveApp(
+        limitSetting: Bool = Defaults[.limitSwitcherToFrontmostApp],
+        excludeSetting: Bool = Defaults[.excludeFrontmostAppFromSwitcher]
+    ) -> Bool {
+        self == .otherAppsOnly || (self == .allWindows && excludeSetting && !limitSetting)
+    }
 
     var localizedName: String {
         switch self {
@@ -1095,10 +1228,14 @@ enum SwitcherInvocationMode: String, CaseIterable, Defaults.Serializable, Identi
             String(localized: "All Windows", comment: "Switcher invocation mode")
         case .activeAppOnly:
             String(localized: "Active App Only", comment: "Switcher invocation mode")
+        case .otherAppsOnly:
+            String(localized: "Other Apps Only", comment: "Switcher invocation mode")
         case .currentSpaceOnly:
             String(localized: "Current Space Only", comment: "Switcher invocation mode")
         case .activeAppCurrentSpace:
             String(localized: "Active App + Current Space", comment: "Switcher invocation mode")
+        case .minimizedOrHiddenOnly:
+            String(localized: "Minimized/Hidden Only", comment: "Switcher invocation mode")
         }
     }
 
@@ -1108,10 +1245,14 @@ enum SwitcherInvocationMode: String, CaseIterable, Defaults.Serializable, Identi
             String(localized: "Uses your default window switcher settings", comment: "Switcher invocation mode description")
         case .activeAppOnly:
             String(localized: "Shows only windows from the frontmost application", comment: "Switcher invocation mode description")
+        case .otherAppsOnly:
+            String(localized: "Shows only windows from apps other than the frontmost application", comment: "Switcher invocation mode description")
         case .currentSpaceOnly:
             String(localized: "Shows only windows from the current Space", comment: "Switcher invocation mode description")
         case .activeAppCurrentSpace:
             String(localized: "Shows only windows from the frontmost app in the current Space", comment: "Switcher invocation mode description")
+        case .minimizedOrHiddenOnly:
+            String(localized: "Shows only windows that are minimized or hidden", comment: "Switcher invocation mode description")
         }
     }
 }

@@ -10,20 +10,19 @@ import Foundation
 enum KeybindConflicts {
     // MARK: - Runtime precedence
 
-    /// True when the Window Switcher (primary or alternate shortcut) owns `bind`.
+    /// True when the Window Switcher (primary or any alternate shortcut) owns `bind`.
     static func windowSwitcherClaims(_ bind: UserKeyBind) -> Bool {
         guard Defaults[.enableWindowSwitcher] else { return false }
-        let primary = Defaults[.UserKeybind]
-        if sameChord(bind, primary) {
-            return true
-        }
-        if let alternate = alternateKeybind(primaryModifier: primary.modifierFlags) {
-            return sameChord(bind, alternate)
-        }
-        return false
+        return windowSwitcherChords().contains { sameChord(bind, $0) }
     }
 
-    /// The alternate shortcut as a full chord: its own modifier when set,
+    /// The Window Switcher's primary shortcut followed by every alternate that
+    /// has a key, each resolved to a full chord.
+    static func windowSwitcherChords(primary: UserKeyBind = Defaults[.UserKeybind]) -> [UserKeyBind] {
+        [primary] + AlternateKeybind.all.compactMap { $0.resolved(primaryModifierFlags: primary.modifierFlags) }
+    }
+
+    /// The first alternate shortcut as a full chord: its own modifier when set,
     /// otherwise the Window Switcher's primary modifier.
     static func alternateKeybind(primaryModifier: Int = Defaults[.UserKeybind].modifierFlags) -> UserKeyBind? {
         let key = Defaults[.alternateKeybindKey]
@@ -48,10 +47,12 @@ enum KeybindConflicts {
         return nil
     }
 
-    /// Validates a new Window Switcher primary shortcut; when the alternate key
-    /// shares its modifier ("Same as main"), the alternate chord is checked too.
+    /// Validates a new Window Switcher primary shortcut; alternates that share
+    /// its modifier ("Same as main") are checked as the chords they would become.
     static func validateWindowSwitcherKeybind(_ bind: UserKeyBind) -> String? {
-        if Defaults[.alternateKeybindModifierFlags] != 0, let alternate = alternateKeybind(primaryModifier: bind.modifierFlags), sameChord(bind, alternate) {
+        let alternates = AlternateKeybind.all.filter { $0.keyCode != 0 }
+        let ownModifier = alternates.filter { $0.modifierFlags != 0 }.compactMap { $0.resolved(primaryModifierFlags: bind.modifierFlags) }
+        if ownModifier.contains(where: { sameChord(bind, $0) }) {
             return String(localized: "The primary shortcut can't be the same as the alternate shortcut.", comment: "Keybind validation error")
         }
         guard Defaults[.enableSpaceSwitcher] else { return nil }
@@ -59,9 +60,8 @@ enum KeybindConflicts {
         if sameChord(bind, space) {
             return String(localized: "\(describe(bind)) is already used by the Space Switcher. Choose a different shortcut.", comment: "Keybind validation error")
         }
-        if Defaults[.alternateKeybindModifierFlags] == 0,
-           let alternate = alternateKeybind(primaryModifier: bind.modifierFlags), sameChord(alternate, space)
-        {
+        let inherited = alternates.filter { $0.modifierFlags == 0 }.compactMap { $0.resolved(primaryModifierFlags: bind.modifierFlags) }
+        if inherited.contains(where: { sameChord($0, space) }) {
             return String(localized: "With this modifier the alternate shortcut \(describe(space)) would collide with the Space Switcher. Change the alternate key first.", comment: "Keybind validation error")
         }
         return nil
@@ -155,16 +155,7 @@ enum KeybindConflicts {
     }
 
     static func modifierSymbol(_ modifier: Int) -> String {
-        if modifier == Defaults[.Int64maskCommand] {
-            return "⌘"
-        }
-        if modifier == Defaults[.Int64maskAlternate] {
-            return "⌥"
-        }
-        if modifier == Defaults[.Int64maskControl] {
-            return "⌃"
-        }
-        return ""
+        ShortcutModifier.contained(in: modifier).map(\.symbol).joined()
     }
 
     // MARK: - Helpers
@@ -177,8 +168,8 @@ enum KeybindConflicts {
             .contains(Int(key))
     }
 
-    private static func sameChord(_ a: UserKeyBind, _ b: UserKeyBind) -> Bool {
-        a.keyCode == b.keyCode && a.modifierFlags == b.modifierFlags
+    static func sameChord(_ a: UserKeyBind, _ b: UserKeyBind) -> Bool {
+        a.keyCode == b.keyCode && ShortcutModifier.contained(in: a.modifierFlags) == ShortcutModifier.contained(in: b.modifierFlags)
     }
 
     private static func sharedSessionKeyReason(_ key: UInt16) -> String? {

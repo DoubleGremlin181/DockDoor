@@ -59,7 +59,6 @@ struct WindowPreviewHoverContainer: View {
     let updateAvailable: Bool
     let embeddedContentType: EmbeddedContentType
     let hasScreenRecordingPermission: Bool
-    let appearanceOverride: PreviewAppearanceSettings?
 
     @ObservedObject var previewStateCoordinator: PreviewStateCoordinator
 
@@ -79,11 +78,12 @@ struct WindowPreviewHoverContainer: View {
 
     @Default(.windowTitlePosition) var windowTitlePosition
     @Default(.aeroShakeAction) var aeroShakeAction
+    @Default(.enableDockPreviewDragging) var enableDockPreviewDragging
     @Default(.previewMaxColumns) var previewMaxColumns
     @Default(.previewMaxRows) var previewMaxRows
     @Default(.switcherMaxRows) var switcherMaxRows
     @Default(.gradientColorPalette) var gradientColorPalette
-    @Default(.showAnimations) var showAnimations
+    @AnimationsEnabled var showAnimations
     @Default(.enableMouseHoverInSwitcher) var enableMouseHoverInSwitcher
     @Default(.mouseHoverAutoScrollSpeed) var mouseHoverAutoScrollSpeed
     @Default(.windowSwitcherLivePreviewScope) var windowSwitcherLivePreviewScope
@@ -101,7 +101,6 @@ struct WindowPreviewHoverContainer: View {
     // Force list view settings
     @Default(.showMassActionButtons) var showMassActionButtons
     @Default(.disableImagePreview) var disableImagePreview
-    @Default(.previewWidth) var previewWidth
 
     @State private var draggedWindowIndex: Int? = nil
     @State private var isDragging = false
@@ -133,8 +132,7 @@ struct WindowPreviewHoverContainer: View {
          mockPreviewActive: Bool,
          updateAvailable: Bool,
          embeddedContentType: EmbeddedContentType = .none,
-         hasScreenRecordingPermission: Bool,
-         appearanceOverride: PreviewAppearanceSettings? = nil)
+         hasScreenRecordingPermission: Bool)
     {
         self.appName = appName
         self.onWindowTap = onWindowTap
@@ -148,15 +146,18 @@ struct WindowPreviewHoverContainer: View {
         self.updateAvailable = updateAvailable
         self.embeddedContentType = embeddedContentType
         self.hasScreenRecordingPermission = hasScreenRecordingPermission
-        self.appearanceOverride = appearanceOverride
     }
 
-    private var minimumEmbeddedWidth: CGFloat {
+    private func rowWidth(appearance: PreviewAppearanceSettings) -> CGFloat {
+        shouldUseCompactMode ? appearance.compactModeWidth : appearance.previewWidth
+    }
+
+    private func minimumEmbeddedWidth(appearance: PreviewAppearanceSettings) -> CGFloat {
         let calculatedDimensionsMap = previewStateCoordinator.dimensionState.windowDimensionsMap
 
         guard !calculatedDimensionsMap.isEmpty else {
             let fallback = MediaControlsLayout.embeddedArtworkSize + MediaControlsLayout.artworkTextSpacing + 165
-            return shouldUseCompactMode ? previewWidth : fallback
+            return shouldUseCompactMode ? appearance.compactModeWidth : fallback
         }
 
         var minWidth = 0.0
@@ -169,7 +170,7 @@ struct WindowPreviewHoverContainer: View {
         }
 
         if shouldUseCompactMode {
-            return previewWidth
+            return appearance.compactModeWidth
         }
 
         return minWidth
@@ -227,27 +228,20 @@ struct WindowPreviewHoverContainer: View {
         return effectiveShowAppName
     }
 
+    private static let hoverSelectionDistance: CGFloat = 12
+
     private func handleHoverIndexChange(_ hoveredIndex: Int?, _ location: CGPoint?) {
         guard enableMouseHoverInSwitcher else { return }
         guard let hoveredIndex else { return }
         guard hoveredIndex != previewStateCoordinator.currIndex else { return }
 
         if !previewStateCoordinator.hasMovedSinceOpen {
-            let screenLocation = NSEvent.mouseLocation
-
-            if previewStateCoordinator.initialHoverLocation == nil {
-                previewStateCoordinator.initialHoverLocation = screenLocation
-                return
-            }
-
             if let initial = previewStateCoordinator.initialHoverLocation {
+                let screenLocation = NSEvent.mouseLocation
                 let distance = hypot(screenLocation.x - initial.x, screenLocation.y - initial.y)
-                if distance > 1 {
-                    previewStateCoordinator.hasMovedSinceOpen = true
-                } else {
-                    return
-                }
+                guard distance > Self.hoverSelectionDistance else { return }
             }
+            previewStateCoordinator.hasMovedSinceOpen = true
         }
 
         previewStateCoordinator.setIndex(to: hoveredIndex, shouldScroll: false)
@@ -258,24 +252,21 @@ struct WindowPreviewHoverContainer: View {
         guard let hoveredIndex else { return }
         guard hoveredIndex != previewStateCoordinator.currIndex else { return }
 
-        if !previewStateCoordinator.hasMovedSinceOpen,
-           let initial = previewStateCoordinator.initialHoverLocation
-        {
-            let screenLocation = NSEvent.mouseLocation
-            let distance = hypot(screenLocation.x - initial.x, screenLocation.y - initial.y)
-            guard distance > 1 else { return }
-            previewStateCoordinator.hasMovedSinceOpen = true
-        }
-
         previewStateCoordinator.setIndex(to: hoveredIndex, shouldScroll: false)
+    }
+
+    private var radii: CardRadius.Resolved {
+        cachedAppearance?.radii ?? .current()
     }
 
     var body: some View {
         BaseHoverContainer(
             bestGuessMonitor: bestGuessMonitor,
             mockPreviewActive: mockPreviewActive,
+            maxHeight: previewStateCoordinator.panelHeightBudget,
             content: { windowGridContent() },
-            backgroundAppearance: backgroundAppearance
+            backgroundAppearance: backgroundAppearance,
+            cornerRadius: radii.container
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -284,7 +275,8 @@ struct WindowPreviewHoverContainer: View {
         .padding(.top, (!previewStateCoordinator.windowSwitcherActive && effectiveAppNameStyle == .popover && effectiveShowAppName) ? 30 : 0)
         .onAppear {
             loadAppIcon()
-            if Defaults[.enableLivePreview], Defaults[.livePreviewStreamKeepAlive] != 0 {
+            // The settings mock is not a panel: it must not stop or extend real streams.
+            if !mockPreviewActive, Defaults[.enableLivePreview], Defaults[.livePreviewStreamKeepAlive] != 0 {
                 LiveCaptureManager.shared.panelOpened()
             }
             if #available(macOS 15.0, *) {
@@ -292,7 +284,7 @@ struct WindowPreviewHoverContainer: View {
             }
         }
         .onDisappear {
-            if Defaults[.enableLivePreview], Defaults[.livePreviewStreamKeepAlive] != 0 {
+            if !mockPreviewActive, Defaults[.enableLivePreview], Defaults[.livePreviewStreamKeepAlive] != 0 {
                 Task { await LiveCaptureManager.shared.panelClosed() }
             }
         }
@@ -372,7 +364,7 @@ struct WindowPreviewHoverContainer: View {
                     CmdTabFocusFullOverlayView()
                         .transition(.opacity)
                         .allowsHitTesting(false)
-                        .clipShape(RoundedRectangle(cornerRadius: CardRadius.container, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: radii.container, style: .continuous))
                 }
             }
         }
@@ -382,7 +374,7 @@ struct WindowPreviewHoverContainer: View {
 
             switch phase {
             case let .active(location):
-                handleEdgeScrollHover(at: location, isHorizontal: orientationIsHorizontal)
+                handleEdgeScrollHover(at: location, isHorizontal: scrollAxis == .horizontal)
             case .ended:
                 stopEdgeScroll()
             }
@@ -432,6 +424,7 @@ struct WindowPreviewHoverContainer: View {
                                     .frame(width: 24, height: 24)
                             } else {
                                 ProgressView()
+                                    .controlSize(.small)
                                     .frame(width: 24, height: 24)
                             }
                             if showName {
@@ -467,6 +460,7 @@ struct WindowPreviewHoverContainer: View {
                                     .frame(width: 24, height: 24)
                             } else {
                                 ProgressView()
+                                    .controlSize(.small)
                                     .frame(width: 24, height: 24)
                             }
                             if showName {
@@ -500,6 +494,7 @@ struct WindowPreviewHoverContainer: View {
                                     .frame(width: 24, height: 24)
                             } else {
                                 ProgressView()
+                                    .controlSize(.small)
                                     .frame(width: 24, height: 24)
                             }
                             if showName {
@@ -675,7 +670,7 @@ struct WindowPreviewHoverContainer: View {
     }
 
     @ViewBuilder
-    private func embeddedContentView() -> some View {
+    private func embeddedContentView(appearance: PreviewAppearanceSettings) -> some View {
         switch embeddedContentType {
         case let .media(bundleIdentifier):
             MediaControlsView(
@@ -685,7 +680,7 @@ struct WindowPreviewHoverContainer: View {
                 bestGuessMonitor: bestGuessMonitor,
                 dockItemElement: dockItemElement,
                 isEmbeddedMode: true,
-                idealWidth: minimumEmbeddedWidth
+                idealWidth: minimumEmbeddedWidth(appearance: appearance)
             )
             .pinnable(appName: appName, bundleIdentifier: bundleIdentifier, type: .media)
         case let .calendar(bundleIdentifier):
@@ -696,7 +691,7 @@ struct WindowPreviewHoverContainer: View {
                 bestGuessMonitor: bestGuessMonitor,
                 dockItemElement: dockItemElement,
                 isEmbeddedMode: true,
-                idealWidth: minimumEmbeddedWidth
+                idealWidth: minimumEmbeddedWidth(appearance: appearance)
             )
             .pinnable(appName: appName, bundleIdentifier: bundleIdentifier, type: .calendar)
         case .none:
@@ -712,12 +707,12 @@ struct WindowPreviewHoverContainer: View {
         currentDimensionsMapForPreviews: [Int: WindowDimensions]
     ) -> some View {
         let cachedFilteredIndices = filteredWindowIndices()
-        let appearance = appearanceOverride ?? cachedAppearance ?? PreviewAppearanceSettings.resolve(
+        let appearance = cachedAppearance ?? PreviewAppearanceSettings.resolve(
             windowSwitcherActive: previewStateCoordinator.windowSwitcherActive,
             dockPosition: dockPosition
         )
         if shouldShowNoResultsView() {
-            noResultsView()
+            noResultsView(width: rowWidth(appearance: appearance))
                 .globalPadding(20)
                 .padding(2)
         } else {
@@ -729,7 +724,7 @@ struct WindowPreviewHoverContainer: View {
                 isHorizontal: shouldUseCompactMode || isHorizontal,
                 scrollsVertically: scrollAxis == .vertical,
                 centerLines: previewStateCoordinator.windowSwitcherActive && appearance.allowDynamicImageSizing && !shouldUseCompactMode,
-                spacing: shouldUseCompactMode ? 4 : HoverContainerPadding.itemSpacing,
+                spacing: shouldUseCompactMode ? appearance.compactModeRowSpacing : HoverContainerPadding.itemSpacing,
                 inset: 20 * appearance.globalPaddingMultiplier,
                 dimensions: currentDimensionsMapForPreviews,
                 appearance: appearance,
@@ -798,7 +793,7 @@ struct WindowPreviewHoverContainer: View {
     private func handleEdgeScrollHover(at location: CGPoint, isHorizontal: Bool) {
         let edgeSize: CGFloat = 50
         let toolbarExclusion: CGFloat = 46
-        let appearance = appearanceOverride ?? cachedAppearance ?? PreviewAppearanceSettings.resolve(
+        let appearance = cachedAppearance ?? PreviewAppearanceSettings.resolve(
             windowSwitcherActive: previewStateCoordinator.windowSwitcherActive,
             dockPosition: dockPosition
         )
@@ -894,6 +889,8 @@ struct WindowPreviewHoverContainer: View {
                 case .minimize:
                     WindowUtil.minimizeWindowsAsync(originalWindows)
                     previewStateCoordinator.setWindows([], dockPosition: dockPosition, bestGuessMonitor: bestGuessMonitor, isMockPreviewActive: mockPreviewActive)
+                case .showPreviews:
+                    break
                 }
             } else {
                 if let app = originalWindows.first?.app {
@@ -924,7 +921,7 @@ struct WindowPreviewHoverContainer: View {
         guard index < previewStateCoordinator.windows.count else { return }
         let window = previewStateCoordinator.windows[index]
 
-        let keepPreviewOnQuit = Defaults[.keepPreviewOnAppTerminate]
+        let keepPreviewOnQuit = previewStateCoordinator.windowSwitcherActive || Defaults[.keepPreviewOnAppTerminate]
         let result = action.perform(on: window, keepPreviewOnQuit: keepPreviewOnQuit)
 
         switch result {
@@ -1047,7 +1044,8 @@ struct WindowPreviewHoverContainer: View {
             previewMaxColumns: previewMaxColumns,
             previewMaxRows: previewMaxRows,
             switcherMaxRows: switcherMaxRows,
-            totalItems: itemsToProcess.count
+            totalItems: itemsToProcess.count,
+            maxHeight: previewStateCoordinator.panelHeightBudget
         )
 
         guard maxColumns > 0, maxRows > 0 else {
@@ -1084,10 +1082,10 @@ struct WindowPreviewHoverContainer: View {
         switch item {
         case .embedded:
             let dims = currentDimensionsMapForPreviews[filteredIndices.first ?? 0]
-            embeddedContentView()
+            embeddedContentView(appearance: appearance)
                 .frame(
                     minWidth: shouldUseCompactMode ? nil : (isHorizontal ? nil : dims?.size.width),
-                    maxWidth: shouldUseCompactMode ? appearance.previewWidth + 2 * CardRadius.innerPadding : nil,
+                    maxWidth: shouldUseCompactMode ? appearance.compactModeWidth + 2 * CardRadius.innerPadding : nil,
                     minHeight: isHorizontal ? (shouldUseCompactMode ? nil : dims?.size.height) : nil
                 )
                 .fixedSize(horizontal: false, vertical: shouldUseCompactMode)
@@ -1149,6 +1147,7 @@ struct WindowPreviewHoverContainer: View {
             let useCompactForThisWindow = shouldUseCompactMode || (windowInfo.image == nil && !useLivePreview)
 
             let isSelected = index == currIndex
+            let allowsDragging = previewStateCoordinator.windowSwitcherActive || enableDockPreviewDragging
 
             if windowInfo.isWindowlessApp, !shouldUseCompactMode {
                 WindowlessAppPreview(
@@ -1173,7 +1172,8 @@ struct WindowPreviewHoverContainer: View {
                     windowInfo: windowInfo,
                     index: index,
                     dockPosition: dockPosition,
-                    uniformCardRadius: uniformCardRadius,
+                    bestGuessMonitor: bestGuessMonitor,
+                    width: rowWidth(appearance: appearance),
                     handleWindowAction: { action in
                         handleWindowAction(action, at: index)
                     },
@@ -1219,10 +1219,12 @@ struct WindowPreviewHoverContainer: View {
                             if draggedWindowIndex == nil {
                                 draggedWindowIndex = index
                                 isDragging = true
-                                DragPreviewCoordinator.shared.startDragging(
-                                    windowInfo: windowInfo,
-                                    at: NSEvent.mouseLocation
-                                )
+                                if allowsDragging {
+                                    DragPreviewCoordinator.shared.startDragging(
+                                        windowInfo: windowInfo,
+                                        at: NSEvent.mouseLocation
+                                    )
+                                }
                             }
                             if draggedWindowIndex == index {
                                 let currentPoint = value.location
@@ -1247,13 +1249,16 @@ struct WindowPreviewHoverContainer: View {
                         }
                         .onEnded { value in
                             if draggedWindowIndex == index {
-                                handleWindowDrop(at: NSEvent.mouseLocation, for: index)
+                                if allowsDragging {
+                                    handleWindowDrop(at: NSEvent.mouseLocation, for: index)
+                                }
                                 DragPreviewCoordinator.shared.endDragging()
                                 draggedWindowIndex = nil
                                 isDragging = false
                                 dragPoints.removeAll()
                             }
-                        }
+                        },
+                    including: allowsDragging || aeroShakeAction != .none ? .all : .subviews
                 )
             }
         } else {
@@ -1269,7 +1274,7 @@ struct WindowPreviewHoverContainer: View {
             embeddedContentType == .none
     }
 
-    private func noResultsView() -> some View {
+    private func noResultsView(width: CGFloat) -> some View {
         VStack(spacing: 16) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 48, weight: .light))
@@ -1285,6 +1290,6 @@ struct WindowPreviewHoverContainer: View {
                     .foregroundColor(.secondary)
             }
         }
-        .frame(minWidth: previewWidth, maxWidth: previewWidth, minHeight: 120)
+        .frame(minWidth: width, maxWidth: width, minHeight: 120)
     }
 }
