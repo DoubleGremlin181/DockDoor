@@ -343,10 +343,8 @@ enum WindowUtil {
         })
     }
 
-    // Track windows explicitly updated by bringWindowToFront to prevent observer duplication
-    private static var timestampUpdates: [AXUIElement: Date] = [:]
-    private static let updateTimestampLock = NSLock()
-    private static let windowUpdateTimeWindow: TimeInterval = 1.5
+    private static var activationRequest: (windowID: CGWindowID, at: Date)?
+    private static let activationRequestLock = NSLock()
 
     private static let captureError = NSError(
         domain: "WindowCaptureError",
@@ -380,20 +378,8 @@ extension WindowUtil {
         desktopSpaceWindowCacheManager.updateCache(pid: app.processIdentifier, update: update)
     }
 
-    static func updateWindowDateTime(element: AXUIElement, app: NSRunningApplication) {
-        updateTimestampLock.lock()
-        defer { updateTimestampLock.unlock() }
-
-        // Check if this window was recently updated
-        let now = Date()
-        if let lastUpdate = timestampUpdates[element],
-           now.timeIntervalSince(lastUpdate) < windowUpdateTimeWindow
-        {
-            // Clean up expired timestamp entries
-            cleanupExpiredUpdates(currentTime: now)
-            return // Skip update
-        }
-
+    /// `eventTime` is when the focus change was observed, not when it is handled.
+    static func updateWindowDateTime(element: AXUIElement, app: NSRunningApplication, at eventTime: Date = Date()) {
         let windowID = try? element.cgWindowId()
         desktopSpaceWindowCacheManager.updateCache(pid: app.processIdentifier) { windowSet in
             if let index = windowSet.firstIndex(where: { cachedWindow in
@@ -404,18 +390,22 @@ extension WindowUtil {
                 return cachedWindow.id == windowID
             }) {
                 var updatedWindow = windowSet[index]
-                updatedWindow.lastAccessedTime = now
+                guard let advanced = SwitcherActiveWindow.advanced(updatedWindow.lastAccessedTime, to: eventTime) else { return }
+                updatedWindow.lastAccessedTime = advanced
                 windowSet.remove(at: index)
                 windowSet.insert(updatedWindow)
             }
         }
-
-        timestampUpdates[element] = now
     }
 
-    /// Updates window timestamp optimistically and records breadcrumb for observer deduplication
+    /// Marks a window DockDoor is bringing forward as the most recently used
+    /// one right away, so a switcher opened before the app has answered the
+    /// raise already lists it first.
     static func updateTimestampOptimistically(for windowInfo: WindowInfo) {
         let now = Date()
+        activationRequestLock.lock()
+        activationRequest = (windowInfo.id, now)
+        activationRequestLock.unlock()
         desktopSpaceWindowCacheManager.updateCache(pid: windowInfo.app.processIdentifier) { windowSet in
             if let index = windowSet.firstIndex(where: { $0.axElement == windowInfo.axElement || $0.id == windowInfo.id }) {
                 var updatedWindow = windowSet[index]
@@ -426,11 +416,42 @@ extension WindowUtil {
         }
     }
 
-    /// Removes expired entries from timestamp tracking (must be called with lock held)
-    static func cleanupExpiredUpdates(currentTime: Date) {
-        timestampUpdates = timestampUpdates.filter { _, date in
-            currentTime.timeIntervalSince(date) < windowUpdateTimeWindow
+    /// The window DockDoor brought forward within the last moment, if any.
+    static func pendingActivationWindowID(now: Date = Date()) -> CGWindowID? {
+        activationRequestLock.lock()
+        defer { activationRequestLock.unlock() }
+        guard let request = activationRequest, now.timeIntervalSince(request.at) < SwitcherActiveWindow.pendingActivationLifetime else { return nil }
+        return request.windowID
+    }
+
+    /// The frontmost app's on-screen windows, front first; nil when it owns none.
+    static func frontmostAppWindowIDsFrontToBack() -> [CGWindowID]? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
+        let ids = list.compactMap { entry -> CGWindowID? in
+            guard (entry[kCGWindowLayer as String] as? Int) == 0,
+                  (entry[kCGWindowOwnerPID as String] as? pid_t) == pid
+            else { return nil }
+            return entry[kCGWindowNumber as String] as? CGWindowID
         }
+        return ids.isEmpty ? nil : ids
+    }
+
+    /// Puts the window the user is actually on at the head of a
+    /// recently-used list; see `SwitcherActiveWindow`.
+    static func resolvingActiveWindow(in windows: [WindowInfo]) -> (windows: [WindowInfo], includesActiveWindow: Bool) {
+        let resolution = SwitcherActiveWindow.resolve(
+            ids: windows.map(\.id),
+            pendingActivation: pendingActivationWindowID(),
+            activeAppFrontToBack: frontmostAppWindowIDsFrontToBack()
+        )
+        guard resolution.ids.first != windows.first?.id, let active = windows.first(where: { $0.id == resolution.ids.first }) else {
+            return (windows, resolution.includesActiveWindow)
+        }
+        DebugLogger.log("WindowSwitcher", details: "recency order was stale: window \(active.id) (\(active.app.localizedName ?? "?")) is in front, list began with \(windows.first.map { "\($0.id)" } ?? "nothing")")
+        updateWindowDateTime(element: active.axElement, app: active.app)
+        return ([active] + windows.filter { $0.id != active.id }, resolution.includesActiveWindow)
     }
 
     static func updateCachedWindowState(_ windowInfo: WindowInfo, isMinimized: Bool? = nil, isHidden: Bool? = nil, spaceID: Int?? = nil, screenIdentifier: String?? = nil) {

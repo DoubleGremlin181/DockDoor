@@ -124,6 +124,10 @@ private class WindowSwitchingCoordinator {
 
     private static var lastUpdateAllWindowsTime: Date?
     private static let updateAllWindowsThrottleInterval: TimeInterval = 5.0
+    private static let quickSelectionRefreshInterval: TimeInterval = 10
+    private static var quickSelectionRefreshTask: Task<Void, Never>?
+    /// Whether the list built last holds the window the user is on
+    private var activeWindowListed = true
 
     @MainActor
     func handleWindowSwitching(
@@ -216,9 +220,10 @@ private class WindowSwitchingCoordinator {
             dockPosition: dockPosition,
             bestGuessMonitor: targetScreen,
             startsOnLastWindow: opensBackward,
-            includesActiveWindow: mode != .minimizedOrHiddenOnly && !mode.excludesActiveApp()
+            includesActiveWindow: mode != .minimizedOrHiddenOnly && !mode.excludesActiveApp() && activeWindowListed
         )
         coordinator.activateKeybindSession()
+        DebugLogger.log("WindowSwitcher", details: "open mode=\(mode.rawValue) start=\(coordinator.currIndex) activeListed=\(activeWindowListed) windows=\(Self.describe(windows))")
 
         // If modifier was released during initialization, immediately select and exit
         if shouldSelectImmediately {
@@ -232,6 +237,7 @@ private class WindowSwitchingCoordinator {
             coordinator.deactivateKeybindSession()
             previewCoordinator.hideWindow()
             shouldSelectImmediately = false
+            refreshAfterQuickSelection()
             return
         }
 
@@ -290,6 +296,10 @@ private class WindowSwitchingCoordinator {
         }
 
         windows = WindowUtil.sortWindowsForSwitcher(windows)
+        activeWindowListed = true
+        if Defaults[.windowSwitcherSortOrder] == .recentlyUsed {
+            (windows, activeWindowListed) = WindowUtil.resolvingActiveWindow(in: windows)
+        }
 
         if !filterByApp {
             windows = WindowUtil.groupWindowsByApp(windows)
@@ -473,12 +483,34 @@ private class WindowSwitchingCoordinator {
         ) ?? SwitcherScreenPlacement.mouseScreen()
     }
 
+    /// A press released before the switcher rendered never reaches the
+    /// refresh that rendering schedules, so the cache such presses read
+    /// would never be corrected. Runs after the switch, at low priority.
+    @MainActor
+    func refreshAfterQuickSelection() {
+        if let lastUpdate = Self.lastUpdateAllWindowsTime,
+           Date().timeIntervalSince(lastUpdate) < Self.quickSelectionRefreshInterval
+        {
+            return
+        }
+        Self.lastUpdateAllWindowsTime = Date()
+        Self.quickSelectionRefreshTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            await WindowUtil.updateAllWindowsInCurrentSpace()
+        }
+    }
+
+    private static func describe(_ windows: [WindowInfo]) -> String {
+        windows.prefix(12).map { "\($0.id):\($0.app.localizedName ?? "?")" }.joined(separator: ", ") + (windows.count > 12 ? ", +\(windows.count - 12)" : "")
+    }
+
     @MainActor
     func selectCurrentWindow(previewCoordinator: SharedPreviewWindowCoordinator) -> WindowInfo? {
         let coordinator = previewCoordinator.windowSwitcherCoordinator
         guard coordinator.isKeybindSessionActive else { return nil }
 
         let selectedWindow = coordinator.getCurrentWindow()
+        DebugLogger.log("WindowSwitcher", details: "select index=\(coordinator.currIndex) window=\(selectedWindow.map { "\($0.id):\($0.app.localizedName ?? "?")" } ?? "none") before render")
         currentSessionId = UUID()
         coordinator.deactivateKeybindSession()
         uiRenderingTask?.cancel()
@@ -515,6 +547,8 @@ class KeybindHelper: ToggleableFeature {
     private let previewCoordinator: SharedPreviewWindowCoordinator
     private let windowSwitchingCoordinator = WindowSwitchingCoordinator()
     private let spaceSwitchingCoordinator = SpaceSwitchingCoordinator()
+    /// Modifier changes and key actions from the event tap, handled in the order the tap saw them.
+    private let tapEvents = OrderedMainActorQueue()
 
     private var isSpaceModifierKeyPressed: Bool = false
     private var hasProcessedSpaceModifierRelease: Bool = false
@@ -749,8 +783,8 @@ class KeybindHelper: ToggleableFeature {
                 }
             }
 
-            Task { @MainActor [weak self] in
-                self?.handleModifierEvent(currentSwitcherModifierIsPressed: effectiveSwitcherModifierIsPressed, currentShiftState: currentShiftState)
+            enqueueTapEvent(legacyHops: 1) { [weak self] in
+                await self?.handleModifierEvent(currentSwitcherModifierIsPressed: effectiveSwitcherModifierIsPressed, currentShiftState: currentShiftState)
             }
 
             if Defaults[.enableSpaceSwitcher] {
@@ -765,7 +799,7 @@ class KeybindHelper: ToggleableFeature {
                     }
                 }
 
-                Task { @MainActor [weak self] in
+                enqueueTapEvent(legacyHops: 1) { [weak self] in
                     self?.handleSpaceModifierEvent(isPressed: spaceModifierIsPressed)
                 }
             }
@@ -795,9 +829,9 @@ class KeybindHelper: ToggleableFeature {
                keyCode == Int64(backwardKeyCode),
                previewCoordinator.windowSwitcherCoordinator.windowSwitcherActive
             {
-                Task { @MainActor [weak self] in
+                enqueueTapEvent(legacyHops: 1) { [weak self] in
                     guard let self else { return }
-                    handleModifierEvent(
+                    await handleModifierEvent(
                         currentSwitcherModifierIsPressed: isSwitcherModifierKeyPressed,
                         currentShiftState: true
                     )
@@ -1031,7 +1065,7 @@ class KeybindHelper: ToggleableFeature {
             if Self.eventFlagForKeyCode(backwardKeyCode) == nil,
                event.getIntegerValueField(.keyboardEventKeycode) == Int64(backwardKeyCode)
             {
-                Task { @MainActor [weak self] in
+                enqueueTapEvent(legacyHops: 1) { [weak self] in
                     self?.isShiftKeyPressedGeneral = false
                     self?.cancelHeldKeyRepeatTask()
                 }
@@ -1179,7 +1213,7 @@ class KeybindHelper: ToggleableFeature {
     }
 
     @MainActor
-    private func handleModifierEvent(currentSwitcherModifierIsPressed: Bool, currentShiftState: Bool) {
+    private func handleModifierEvent(currentSwitcherModifierIsPressed: Bool, currentShiftState: Bool) async {
         // If system Cmd+Tab switcher is active, do not engage DockDoor's own switcher logic
         if DockObserver.isCmdTabSwitcherActive {
             guard usesCmdTabWindowSwitcherKeybind() else { return }
@@ -1209,14 +1243,12 @@ class KeybindHelper: ToggleableFeature {
            currentSwitcherModifierIsPressed || Defaults[.preventSwitcherHide]
         {
             if !shouldSkipShiftOnlyBackward {
-                Task { @MainActor in
-                    await self.windowSwitchingCoordinator.handleWindowSwitching(
-                        previewCoordinator: self.previewCoordinator,
-                        isModifierPressed: currentSwitcherModifierIsPressed,
-                        isShiftPressed: true,
-                        mode: self.currentInvocationMode
-                    )
-                }
+                await windowSwitchingCoordinator.handleWindowSwitching(
+                    previewCoordinator: previewCoordinator,
+                    isModifierPressed: currentSwitcherModifierIsPressed,
+                    isShiftPressed: true,
+                    mode: currentInvocationMode
+                )
 
                 if isWindowSwitcherActive {
                     heldKeyRepeatTask?.cancel()
@@ -1260,29 +1292,29 @@ class KeybindHelper: ToggleableFeature {
         let stashedWindow = windowStashedByShortcut
         windowStashedByShortcut = nil
 
-        Task { @MainActor in
-            if let stashedWindow,
-               let selectedWindow = self.previewCoordinator.windowSwitcherCoordinator.getCurrentWindow(),
-               selectedWindow.id == stashedWindow.id,
-               selectedWindow.app.processIdentifier == stashedWindow.app.processIdentifier,
-               selectedWindow.isMinimized || selectedWindow.isHidden
-            {
-                self.windowSwitchingCoordinator.cancelSwitching(previewCoordinator: self.previewCoordinator)
-                self.previewCoordinator.hideWindow()
-                return
-            }
+        if let stashedWindow,
+           let selectedWindow = previewCoordinator.windowSwitcherCoordinator.getCurrentWindow(),
+           selectedWindow.id == stashedWindow.id,
+           selectedWindow.app.processIdentifier == stashedWindow.app.processIdentifier,
+           selectedWindow.isMinimized || selectedWindow.isHidden
+        {
+            windowSwitchingCoordinator.cancelSwitching(previewCoordinator: previewCoordinator)
+            previewCoordinator.hideWindow()
+            return
+        }
 
-            if self.previewCoordinator.isVisible, self.previewCoordinator.windowSwitcherCoordinator.windowSwitcherActive {
-                self.previewCoordinator.selectAndBringToFrontCurrentWindow()
-                self.windowSwitchingCoordinator.cancelSwitching(previewCoordinator: self.previewCoordinator)
-            } else if let selectedWindow = self.windowSwitchingCoordinator.selectCurrentWindow(previewCoordinator: self.previewCoordinator) {
-                selectedWindow.bringToFront()
-                selectedWindow.warpMouseToCenterIfNeeded()
-                if selectedWindow.isWindowlessApp, Defaults[.openNewWindowForWindowlessApps] {
-                    WindowUtil.activateAndOpenNewWindow(app: selectedWindow.app)
-                }
-                self.previewCoordinator.hideWindow()
+        if previewCoordinator.isVisible, previewCoordinator.windowSwitcherCoordinator.windowSwitcherActive {
+            DebugLogger.log("WindowSwitcher", details: "release: selecting index \(previewCoordinator.windowSwitcherCoordinator.currIndex) from the open switcher")
+            previewCoordinator.selectAndBringToFrontCurrentWindow()
+            windowSwitchingCoordinator.cancelSwitching(previewCoordinator: previewCoordinator)
+        } else if let selectedWindow = windowSwitchingCoordinator.selectCurrentWindow(previewCoordinator: previewCoordinator) {
+            selectedWindow.bringToFront()
+            selectedWindow.warpMouseToCenterIfNeeded()
+            if selectedWindow.isWindowlessApp, Defaults[.openNewWindowForWindowlessApps] {
+                WindowUtil.activateAndOpenNewWindow(app: selectedWindow.app)
             }
+            previewCoordinator.hideWindow()
+            windowSwitchingCoordinator.refreshAfterQuickSelection()
         }
     }
 
@@ -1447,7 +1479,7 @@ class KeybindHelper: ToggleableFeature {
                 return (true, { @MainActor in
                     self.hasProcessedSpaceModifierRelease = false
                     self.isSpaceModifierKeyPressed = true
-                    await self.spaceSwitchingCoordinator.handleActivation(isShiftPressed: isShiftPressed)
+                    self.spaceSwitchingCoordinator.handleActivation(isShiftPressed: isShiftPressed)
                 })
             }
         }
@@ -1680,14 +1712,39 @@ class KeybindHelper: ToggleableFeature {
     }
 
     private func dispatchHeldKeyAction(_ actionTask: @escaping () async -> Void) {
-        DispatchQueue.main.async { [weak self] in
+        enqueueTapEvent(legacyHops: 3) { [weak self] in
             guard let self else { return }
             heldKeyRepeatTask?.cancel()
-            heldKeyRepeatTask = Task { @MainActor in
-                await actionTask()
-            }
+            heldKeyRepeatTask = nil
+            await actionTask()
         }
     }
+
+    /// Hands work for an event to the main actor in the order the tap saw the events.
+    private func enqueueTapEvent(legacyHops: Int, _ job: @escaping OrderedMainActorQueue.Job) {
+        #if DEBUG
+            // Test-only: the uneven hop counts the ordered queue replaced
+            // (a key action took three, a modifier change one), so the
+            // end-to-end check can show that it catches the misordering.
+            if UserDefaults.standard.bool(forKey: "debugLegacyTapOrdering") {
+                Self.hop(legacyHops, job)
+                return
+            }
+        #endif
+        tapEvents.submit(job)
+    }
+
+    #if DEBUG
+        private static func hop(_ remaining: Int, _ job: @escaping OrderedMainActorQueue.Job) {
+            Task { @MainActor in
+                if remaining <= 1 {
+                    await job()
+                } else {
+                    hop(remaining - 1, job)
+                }
+            }
+        }
+    #endif
 
     // MARK: - Cmd+Tab search conversion
 
@@ -1801,7 +1858,7 @@ class KeybindHelper: ToggleableFeature {
         isModifierPressed: Bool? = nil,
         isShiftPressed: Bool? = nil,
         opensBackward: Bool = false
-    ) {
+    ) async {
         guard Defaults[.enableWindowSwitcher] else { return }
         windowSwitchingCoordinator.trackpadOpenedCurrentSession = false
         windowStashedByShortcut = nil
@@ -1816,15 +1873,13 @@ class KeybindHelper: ToggleableFeature {
         if Defaults[.focusSearchOnWindowSwitcherOpen], Defaults[.enableWindowSwitcherSearch] {
             preventSwitcherHideOnRelease = true
         }
-        Task { @MainActor in
-            await windowSwitchingCoordinator.handleWindowSwitching(
-                previewCoordinator: previewCoordinator,
-                isModifierPressed: modifierPressedForActivation,
-                isShiftPressed: shiftPressedForActivation,
-                mode: mode,
-                opensBackward: opensBackward
-            )
-        }
+        await windowSwitchingCoordinator.handleWindowSwitching(
+            previewCoordinator: previewCoordinator,
+            isModifierPressed: modifierPressedForActivation,
+            isShiftPressed: shiftPressedForActivation,
+            mode: mode,
+            opensBackward: opensBackward
+        )
     }
 
     private func determineActionForSpaceSwitcherKeyDown(keyCode: Int64, flags: CGEventFlags) -> (shouldConsume: Bool, actionTask: (() async -> Void)?)? {
@@ -1863,13 +1918,13 @@ class KeybindHelper: ToggleableFeature {
         if keyCode == Int64(Defaults[.spaceSwitcherKeybind].keyCode) {
             let isBackward = backwardFlag.map { flags.contains($0) } ?? false
             return (true, { @MainActor in
-                await self.spaceSwitchingCoordinator.handleActivation(isShiftPressed: isBackward)
+                self.spaceSwitchingCoordinator.handleActivation(isShiftPressed: isBackward)
             })
         }
 
         if backwardFlag == nil, keyCode == Int64(backwardKeyCode) {
             return (true, { @MainActor in
-                await self.spaceSwitchingCoordinator.handleActivation(isShiftPressed: true)
+                self.spaceSwitchingCoordinator.handleActivation(isShiftPressed: true)
             })
         }
 

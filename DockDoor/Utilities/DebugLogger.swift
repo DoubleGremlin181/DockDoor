@@ -6,10 +6,14 @@ import os.log
 enum DebugLogger {
     private static let log = OSLog(subsystem: Bundle.main.bundleIdentifier ?? "DockDoor", category: "Debug")
     private static let queue = DispatchQueue(label: "DebugLogger", qos: .utility)
-    private static let logFileURL: URL = {
-        let tempDir = FileManager.default.temporaryDirectory
-        return tempDir.appendingPathComponent("DockDoor-Debug.log")
+    /// In ~/Library/Logs so it survives a restart (display problems often span one) and shows up in Console.
+    static let logFileURL: URL = {
+        let logs = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?.appendingPathComponent("Logs/DockDoor", isDirectory: true)
+            ?? FileManager.default.temporaryDirectory
+        return logs.appendingPathComponent("DockDoor-Debug.log")
     }()
+
+    private static let file = DebugLogFile(url: logFileURL, maxBytes: 4_000_000)
 
     private static let timestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -23,21 +27,10 @@ enum DebugLogger {
 
     private static func writeToFile(_ line: String) {
         os_log("%{public}@", log: log, type: .debug, line)
-
-        queue.async {
-            guard let data = (line + "\n").data(using: .utf8) else { return }
-
-            if FileManager.default.fileExists(atPath: logFileURL.path) {
-                if let fileHandle = try? FileHandle(forWritingTo: logFileURL) {
-                    fileHandle.seekToEndOfFile()
-                    fileHandle.write(data)
-                    try? fileHandle.close()
-                }
-            } else {
-                try? data.write(to: logFileURL, options: .atomic)
-            }
-        }
+        queue.async { file.append(line) }
     }
+
+    static var isEnabled: Bool { Defaults[.debugMode] }
 
     /// Log an operation with optional details
     static func log(_ operation: String, details: @autoclosure () -> String? = nil) {
@@ -126,27 +119,12 @@ enum DebugLogger {
         return result
     }
 
-    /// Export logs to a file and return the URL
-    static func exportLogs() -> URL? {
-        guard FileManager.default.fileExists(atPath: logFileURL.path) else { return nil }
-        return logFileURL
+    /// The newest part of the log, oldest line first.
+    static func recentLog(limit: Int = 1_500_000) -> String {
+        queue.sync { file.tail(limit: limit) }
     }
 
-    /// Clear all logs
     static func clearLogs() {
-        queue.async {
-            try? FileManager.default.removeItem(at: logFileURL)
-        }
-    }
-
-    /// Get log count
-    static func getLogCount() -> Int {
-        queue.sync {
-            guard FileManager.default.fileExists(atPath: logFileURL.path),
-                  let content = try? String(contentsOf: logFileURL, encoding: .utf8)
-            else { return 0 }
-
-            return content.components(separatedBy: .newlines).filter { !$0.isEmpty }.count
-        }
+        queue.async { file.clear() }
     }
 }

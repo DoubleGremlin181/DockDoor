@@ -1,0 +1,87 @@
+name: Fork CI
+on:
+  push:
+    branches: ['claude/**']
+  workflow_dispatch:
+
+concurrency:
+  group: fork-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The tests that need nothing from macOS; quick, and independent of macOS runner availability.
+  pure-tests:
+    if: github.repository == 'DoubleGremlin181/DockDoor'
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Platform-independent unit tests
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          .github/fork-ci/pure-tests.sh
+
+  test:
+    if: github.repository == 'DoubleGremlin181/DockDoor'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Same image as the fork release: upstream's Liquid Glass links
+          # SwiftUI symbols that only the macOS 27 SDK exports.
+          - runner: xcode-27
+            linker: ""
+          # The xcode-27 pool is small and jobs can wait there past GitHub's
+          # limit. On the regular image those symbols are left to be looked
+          # up at run time, where they are only reached on macOS 27.
+          - runner: macos-26
+            linker: OTHER_LDFLAGS=$(inherited) -Xlinker -undefined -Xlinker dynamic_lookup
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      LINKER_OVERRIDE: ${{ matrix.linker }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: xcodebuild -version && xcrun --show-sdk-version && sw_vers
+
+      - name: Build for testing
+        run: |
+          set -o pipefail
+          source .github/fork-ci/xcode-args.sh
+          xcodebuild build-for-testing "${XCODE_ARGS[@]}" 2>&1 | tee build.log |
+            grep -E '(error|warning: unre|fatal):|\*\* (BUILD|TEST BUILD) ' || true
+          grep -q '\*\* TEST BUILD SUCCEEDED \*\*' build.log
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          source .github/fork-ci/xcode-args.sh
+          xcodebuild test-without-building "${XCODE_ARGS[@]}" 2>&1 | tee test.log |
+            grep -E 'error:|✘|✔ Suite|Suite .* (passed|failed)|Test run with|Test Suite .* (passed|failed)|Executed [0-9]+ tests|recorded an issue|\*\* TEST ' || true
+          grep -Eq '\*\* TEST (EXECUTE )?SUCCEEDED \*\*' test.log
+
+      - name: Crash reports
+        if: failure()
+        run: sleep 20 && .github/fork-ci/crash-reports.py
+
+      # The hosted images grant Accessibility, event posting and virtual
+      # displays to what a job starts, so the built app can be driven for real.
+      - name: End-to-end checks
+        run: .github/fork-ci/integration.sh build/ci.noindex/Build/Products/Debug/DockDoor.app
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-ci-logs-${{ matrix.runner }}
+          path: |
+            build.log
+            test.log
+            ~/Library/Logs/DockDoor
+          if-no-files-found: ignore

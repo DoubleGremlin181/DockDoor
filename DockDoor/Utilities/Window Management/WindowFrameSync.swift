@@ -103,7 +103,36 @@ enum WindowFrameSync {
         if reachable, matches(app, server) { return nil }
         let believed = areas.first { $0.bounds.contains(CGPoint(x: app.midX, y: app.midY)) }
         if let believed, believed != home, DisplayLayoutReconciler.fills(app, believed.usable) { return home.usable }
+        // Same display, different numbers: some apps report their frame with
+        // an offset (and Stage Manager lists strip windows at thumbnail
+        // size); repeating the window server's frame to them moves or
+        // shrinks the window a little more on every pass.
+        if reachable, believed == home { return nil }
         return reachable ? server : fit(server, into: home.usable)
+    }
+
+    /// The display a window with no known Space belongs to: the one holding
+    /// its center, else the one it overlaps most, else the nearest. A window
+    /// left wholly off-screen still gets a home to be brought back to.
+    static func nearestArea(to frame: CGRect, in areas: [DisplayArea]) -> DisplayArea? {
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        if let holding = areas.first(where: { $0.bounds.contains(center) }) { return holding }
+        if let overlapping = areas.max(by: { overlap($0.bounds, frame) < overlap($1.bounds, frame) }), overlap(overlapping.bounds, frame) > 0 {
+            return overlapping
+        }
+        func distance(_ area: DisplayArea) -> CGFloat {
+            let dx = max(area.bounds.minX - center.x, 0, center.x - area.bounds.maxX)
+            let dy = max(area.bounds.minY - center.y, 0, center.y - area.bounds.maxY)
+            return dx * dx + dy * dy
+        }
+        return areas.min { distance($0) < distance($1) }
+    }
+
+    /// Windows a repair must leave alone: a full-screen window is the size
+    /// of its display by design, and a minimized or hidden one has no place
+    /// on screen to be fitted to.
+    static func isRepairable(isMinimized: Bool, isHidden: Bool, spaces: [CGSSpaceID], fullscreenSpaces: Set<CGSSpaceID>) -> Bool {
+        !isMinimized && !isHidden && !spaces.contains(where: fullscreenSpaces.contains)
     }
 
     private static func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
@@ -260,18 +289,32 @@ enum WindowFrameSync {
     /// display: moved by a version without `follow`, or whose app never
     /// answered it. The frame is fitted like an arrival, so a window that
     /// filled the display its app believes in fills the one it is on.
-    static func heal() async {
+    /// Returns the windows whose app did not answer; they are worth another try.
+    @discardableResult
+    static func heal() async -> [CGWindowID] {
         let geometry = await MainActor.run { Geometry() }
+        var unanswered: [CGWindowID] = []
+        var checked = 0
         for info in WindowUtil.cachedWindowsUnfiltered() where !info.isWindowlessApp {
-            guard !AXResponsiveness.isUnresponsive(info.app.processIdentifier) else { continue }
-            await repair(info.id, element: info.axElement, geometry: geometry)
+            guard isRepairable(isMinimized: info.isMinimized, isHidden: info.isHidden, spaces: info.id.cgsSpaces(), fullscreenSpaces: geometry.fullscreenSpaces) else { continue }
+            guard !AXResponsiveness.isUnresponsive(info.app.processIdentifier) else {
+                unanswered.append(info.id)
+                continue
+            }
+            checked += 1
+            if await !repair(info.id, element: info.axElement, geometry: geometry) {
+                unanswered.append(info.id)
+            }
         }
+        DebugLogger.log("WindowFrameSync", details: "heal: checked \(checked) windows on \(geometry.areas.count) displays, \(unanswered.count) apps did not answer")
+        return unanswered
     }
 
     /// The displays and which of them each Space is on, read on the main actor
     struct Geometry {
         let areas: [DisplayArea]
         let areaBySpace: [CGSSpaceID: DisplayArea]
+        let fullscreenSpaces: Set<CGSSpaceID>
 
         @MainActor
         init() {
@@ -279,7 +322,9 @@ enum WindowFrameSync {
             let topology = SpaceTopology.shared
             let displays = topology.displays()
             var areaBySpace: [CGSSpaceID: DisplayArea] = [:]
-            for display in topology.spaces(maxAge: 1).displays {
+            let table = topology.spaces(maxAge: 1)
+            fullscreenSpaces = table.fullscreenSpaceIDs
+            for display in table.displays {
                 guard let displayID = displays.displayID(forCGSIdentifier: display.identifier), let area = areas.first(where: { $0.displayID == displayID }) else { continue }
                 for space in display.spaces {
                     areaBySpace[space.id] = area
@@ -291,8 +336,7 @@ enum WindowFrameSync {
 
         /// The display a window belongs to: its Space's, else the one holding it
         func home(of windowID: CGWindowID, server: CGRect) -> DisplayArea? {
-            windowID.cgsSpaces().compactMap { areaBySpace[$0] }.first
-                ?? areas.first { $0.bounds.contains(CGPoint(x: server.midX, y: server.midY)) }
+            windowID.cgsSpaces().compactMap { areaBySpace[$0] }.first ?? WindowFrameSync.nearestArea(to: server, in: areas)
         }
     }
 
@@ -305,6 +349,7 @@ enum WindowFrameSync {
         guard geometry.areas.count > 1 else { return }
         let cid = CGSMainConnectionID()
         for space in spaces {
+            guard !geometry.fullscreenSpaces.contains(space) else { continue }
             for windowID in CGSCopyWindowsForSpace(cid, space) where isOrdinaryWindow(windowID) {
                 guard let element = await axElement(for: windowID) else { continue }
                 if await !repair(windowID, element: element, geometry: geometry) {
@@ -334,16 +379,37 @@ enum WindowFrameSync {
         return true
     }
 
+    enum HealTrigger: Equatable {
+        case launch
+        /// Displays changed with the user at the Mac
+        case displayChange
+        /// Back from sleep, display sleep or the lock screen
+        case returned(displayMissing: Bool)
+    }
+
+    /// When to check the windows after a trigger, in seconds from it. More
+    /// than one pass: apps thaw one by one after a wake and do not answer
+    /// the first. A display missing on return usually re-attaches a few
+    /// seconds later, and macOS then puts its windows back itself — unless
+    /// something moved them meanwhile, so the first pass waits for it.
+    static func healDelays(after trigger: HealTrigger) -> [TimeInterval] {
+        switch trigger {
+        case .launch: [3, 20, 60]
+        case .displayChange, .returned(displayMissing: false): [5, 20, 60]
+        case .returned(displayMissing: true): [12, 30, 75]
+        }
+    }
+
     /// Runs `heal` at launch and once display changes settle, repairs the
     /// windows of desktops dragged to another display, and retries windows
     /// whose follow gave up once Spaces change (their app may have thawed by
-    /// then). Independent of Display Layout Memory: every Space move across
+    /// then). Nothing is touched while the user is away (asleep, displays
+    /// off, locked): the arrangement then is often a passing one.
+    /// Independent of Display Layout Memory: every Space move across
     /// displays needs it.
     @MainActor
     final class Watcher {
         static let shared = Watcher()
-        private static let launchDelay: UInt64 = 3_000_000_000
-        private static let settle: UInt64 = 5_000_000_000
         private static let spaceChangeDelay: UInt64 = 1_000_000_000
         /// Apps that follow a desktop move themselves have done so by then
         private static let movedSpacesDelay: UInt64 = 1_000_000_000
@@ -355,6 +421,8 @@ enum WindowFrameSync {
         private var unsettled: Set<CGWindowID> = []
         private var movedSpaces: Set<CGSSpaceID> = []
         private var lastDisplayEvent = Date.distantPast
+        private var away = false
+        private var displaysWhenLeft: Set<String>?
         private var healTask: Task<Void, Never>?
         private var retryTask: Task<Void, Never>?
         private var movedTask: Task<Void, Never>?
@@ -363,8 +431,9 @@ enum WindowFrameSync {
 
         func start() {
             guard subscription == nil else { return }
+            away = !SpaceTopology.shared.isUserPresent
             subscription = SpaceTopology.shared.subscribe { [weak self] event in self?.handle(event) }
-            scheduleHeal(after: Self.launchDelay)
+            scheduleHeal(after: .launch)
         }
 
         func noteUnsettled(_ windowID: CGWindowID) {
@@ -373,11 +442,23 @@ enum WindowFrameSync {
 
         private func handle(_ event: SpaceTopology.Event) {
             switch event {
-            case .displaysChanged, .screenParametersChanged, .didWake:
+            case .willSleep:
+                away = true
+                displaysWhenLeft = SpaceTopology.shared.displays().attachedKeys
+                healTask?.cancel()
+                movedTask?.cancel()
+            case .didWake:
+                away = false
                 lastDisplayEvent = Date()
-                scheduleHeal(after: Self.settle)
+                let missing = displaysWhenLeft.map { !$0.isSubset(of: SpaceTopology.shared.displays().attachedKeys) } ?? false
+                displaysWhenLeft = nil
+                scheduleHeal(after: .returned(displayMissing: missing))
+            case .displaysChanged, .screenParametersChanged:
+                lastDisplayEvent = Date()
+                guard !away else { return }
+                scheduleHeal(after: .displayChange)
             case let .spacesMovedDisplay(spaceIDs):
-                guard Date().timeIntervalSince(lastDisplayEvent) > Self.displayQuiet else { return }
+                guard !away, Date().timeIntervalSince(lastDisplayEvent) > Self.displayQuiet else { return }
                 DebugLogger.log("WindowFrameSync", details: "desktops \(spaceIDs.sorted()) changed display; checking their windows")
                 movedSpaces.formUnion(spaceIDs)
                 movedTask?.cancel()
@@ -392,7 +473,7 @@ enum WindowFrameSync {
                     await WindowFrameSync.heal(spaces: spaces)
                 }
             case .activeSpaceChanged:
-                guard !unsettled.isEmpty, retryTask == nil else { return }
+                guard !away, !unsettled.isEmpty, retryTask == nil else { return }
                 retryTask = Task { [weak self] in
                     try? await Task.sleep(nanoseconds: Self.spaceChangeDelay)
                     await self?.retryUnsettled()
@@ -400,17 +481,23 @@ enum WindowFrameSync {
                 }
             case .displaysWillChange:
                 lastDisplayEvent = Date()
-            case .willSleep:
-                break
             }
         }
 
-        private func scheduleHeal(after delay: UInt64) {
+        private func scheduleHeal(after trigger: HealTrigger) {
             healTask?.cancel()
-            healTask = Task {
-                try? await Task.sleep(nanoseconds: delay)
-                guard !Task.isCancelled else { return }
-                await WindowFrameSync.heal()
+            let delays = WindowFrameSync.healDelays(after: trigger)
+            DebugLogger.log("WindowFrameSync", details: "heal scheduled after \(trigger): passes at \(delays) s")
+            healTask = Task { [weak self] in
+                var elapsed: TimeInterval = 0
+                for delay in delays {
+                    try? await Task.sleep(nanoseconds: UInt64(max(0, delay - elapsed) * 1_000_000_000))
+                    elapsed = delay
+                    guard !Task.isCancelled, let self, !away else { return }
+                    for windowID in await WindowFrameSync.heal() {
+                        noteUnsettled(windowID)
+                    }
+                }
             }
         }
 

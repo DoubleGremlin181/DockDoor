@@ -37,6 +37,8 @@ final class DisplayLayoutMemory {
     private var frames: [CGWindowID: NotedFrame] = [:]
     private var framesAtChange: [CGWindowID: NotedFrame]?
     private var restoringKeys: Set<String> = []
+    private var retryTask: Task<Void, Never>?
+    private var deferredAttempts: [String: Int] = [:]
 
     private init() {
         store = DisplayLayoutStore.load()
@@ -61,6 +63,12 @@ final class DisplayLayoutMemory {
         let observer = DisplayReconfigurationObserver(signatureProvider: { SpaceTopology.shared.displays().signature })
         observer.busyProvider = { Self.isBusy() }
         observer.onCapturePreChange = { [weak self] in self?.capturePreChange() }
+        // Displays may leave while the user is away; what is remembered then
+        // should be how things stood when they left, not at the last Space switch.
+        observer.onWillLeave = { [weak observer] in
+            guard observer?.coalescer.isIdle == true else { return }
+            SpaceSwitcherEngine.learnVisibleWindows(force: true)
+        }
         observer.onAct = { [weak self] change in self?.act(on: change) }
         observer.onIdle = { [weak self] in
             guard let self else { return }
@@ -78,6 +86,9 @@ final class DisplayLayoutMemory {
         // its pending restore; give the window cache a moment, then run it.
         actionTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
+            for _ in 0 ..< 120 where !SpaceTopology.shared.isUserPresent && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
             guard let self, !Task.isCancelled else { return }
             await restoreNow()
         }
@@ -89,6 +100,7 @@ final class DisplayLayoutMemory {
         observer?.stop()
         observer = nil
         actionTask?.cancel()
+        retryTask?.cancel()
         flush()
         DebugLogger.log("DisplayLayoutMemory", details: "stop")
     }
@@ -188,6 +200,7 @@ final class DisplayLayoutMemory {
 
     private func act(on change: DisplayReconfigurationObserver.Change) {
         actionTask?.cancel()
+        retryTask?.cancel()
         let observer = observer
         actionTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -221,7 +234,11 @@ final class DisplayLayoutMemory {
             store.save()
         }
 
-        for key in change.added.sorted() where store.pending[key] != nil {
+        // Every attached display with a restore still owed, not only those
+        // this change added: one that was deferred, or whose return arrived
+        // while its removal was being handled, is restored here too.
+        let attached = SpaceTopology.shared.displays().attachedKeys
+        for key in store.pending.keys.sorted() where attached.contains(key) {
             await restore(displayKey: key)
             if Task.isCancelled { return }
         }
@@ -259,7 +276,7 @@ final class DisplayLayoutMemory {
     }
 
     private func restore(displayKey key: String) async {
-        guard let pending = store.pending[key] else { return }
+        guard let pending = store.pending[key], !restoringKeys.contains(key) else { return }
         restoringKeys.insert(key)
         defer { restoringKeys.remove(key) }
 
@@ -271,15 +288,22 @@ final class DisplayLayoutMemory {
         let hasUserDesktops = pending.record.spaces.contains { !$0.isFullscreen }
         guard !plan.assignments.isEmpty || !hasUserDesktops else {
             DebugLogger.log("DisplayLayoutMemory", details: "restore of \(key) deferred; pending kept")
+            retryDeferredRestore(of: key)
             return
         }
 
         NotificationCenter.default.post(name: Self.restoreWillBegin, object: nil)
         let moved = await execute(plan.operations)
         integrateMoves(plan.moves.filter { moved.contains($0.key) })
+        guard !Task.isCancelled else {
+            // A newer display change took over part-way; what is left is still owed.
+            DebugLogger.log("DisplayLayoutMemory", details: "restore of \(key) interrupted; pending kept")
+            return
+        }
 
         // Restored: every attached display's desktops are whatever they have now.
         store.pending.removeValue(forKey: key)
+        deferredAttempts[key] = nil
         let identities = SpaceTopology.shared.displays()
         for display in SpaceTopology.shared.spaces().displays {
             if let record = DisplaySpacesRecord(display, identities: identities, sessionToken: sessionToken), store.pending[record.identity.key] == nil {
@@ -287,6 +311,21 @@ final class DisplayLayoutMemory {
             }
         }
         store.save()
+    }
+
+    /// The display's Spaces were not populated yet. No further display event
+    /// is certain to follow, so try again shortly, a few times.
+    private func retryDeferredRestore(of key: String) {
+        let attempts = deferredAttempts[key, default: 0]
+        guard attempts < 3 else { return }
+        deferredAttempts[key] = attempts + 1
+        retryTask?.cancel()
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, !Task.isCancelled, isRunning, SpaceTopology.shared.isUserPresent else { return }
+            guard observer?.coalescer.phase != .acting else { return }
+            await restoreNow()
+        }
     }
 
     /// Restores every attached display that still has a pending restore

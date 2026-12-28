@@ -83,8 +83,9 @@ struct DisplayChangeCoalescerTests {
         #expect(c.handle(.beginConfiguration, now: at(60.5), signature: { two }, isBusy: { false }) == [.capturePreChange, .armTimer(C.wakeSettle - 0.5)])
         #expect(c.handle(.postConfiguration, now: at(61), signature: { two }, isBusy: { false }) == [.armTimer(C.wakeSettle - 1)])
         // Past the settle period the plain debounce applies again.
-        #expect(c.handle(.screenParametersChanged, now: at(64.5), signature: { two }, isBusy: { false }) == [.armTimer(C.debounce)])
-        #expect(c.handle(.timer, now: at(65.5), signature: { two }, isBusy: { false }) == [.act(previous: one, current: two)])
+        let nearlySettled = 60 + C.wakeSettle - 0.5
+        #expect(c.handle(.screenParametersChanged, now: at(nearlySettled), signature: { two }, isBusy: { false }) == [.armTimer(C.debounce)])
+        #expect(c.handle(.timer, now: at(nearlySettled + C.debounce), signature: { two }, isBusy: { false }) == [.act(previous: one, current: two)])
     }
 
     @Test func wakeWithoutSleepStillSettles() {
@@ -143,7 +144,31 @@ struct DisplayChangeCoalescerTests {
         #expect(c.handle(.beginConfiguration, now: at(3.5), signature: { one }, isBusy: { false }) == [])
         #expect(c.actionFinished(now: at(4), signature: two) == [.armTimer(C.debounce)])
         #expect(c.phase == .coalescing(since: at(4)))
+        #expect(c.lastActed == one, "the removal is what was acted on")
+    }
+
+    /// A monitor that drops out at wake and is back before the removal has
+    /// been dealt with: the return must be acted on too, or its windows stay
+    /// where the removal put them.
+    @Test func displayReturningDuringItsRemovalIsActedOn() {
+        var c = C(initial: two)
+        _ = c.handle(.beginConfiguration, now: at(0), signature: { two }, isBusy: { false })
+        #expect(c.handle(.timer, now: at(3), signature: { one }, isBusy: { false }) == [.act(previous: two, current: one)])
+        _ = c.handle(.postConfiguration, now: at(3.5), signature: { two }, isBusy: { false })
+        _ = c.actionFinished(now: at(5), signature: two)
+        #expect(c.handle(.timer, now: at(6), signature: { two }, isBusy: { false }) == [.act(previous: one, current: two)])
+        _ = c.actionFinished(now: at(7), signature: two)
         #expect(c.lastActed == two)
+        #expect(c.phase == .cooldown)
+    }
+
+    @Test func displayLeavingDuringItsRestoreIsActedOn() {
+        var c = C(initial: one)
+        _ = c.handle(.postConfiguration, now: at(0), signature: { two }, isBusy: { false })
+        #expect(c.handle(.timer, now: at(1), signature: { two }, isBusy: { false }) == [.act(previous: one, current: two)])
+        _ = c.handle(.postConfiguration, now: at(2), signature: { one }, isBusy: { false })
+        _ = c.actionFinished(now: at(4), signature: one)
+        #expect(c.handle(.timer, now: at(5), signature: { one }, isBusy: { false }) == [.act(previous: two, current: one)])
     }
 
     @Test func sleepDuringActionEndsAsleep() {

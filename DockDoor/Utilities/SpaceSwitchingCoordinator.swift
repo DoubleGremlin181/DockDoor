@@ -207,8 +207,11 @@ final class SpaceSwitchingCoordinator {
         }
     }
 
+    /// Synchronous up to the point where the press is recorded as pending,
+    /// so a modifier release handled right after it turns the press into a
+    /// quick tap instead of finding nothing to commit.
     @MainActor
-    func handleActivation(isShiftPressed: Bool) async {
+    func handleActivation(isShiftPressed: Bool) {
         if let state {
             if isShiftPressed {
                 state.cycleBackward()
@@ -223,19 +226,16 @@ final class SpaceSwitchingCoordinator {
             pendingCycles += isShiftPressed ? -1 : 1
             return
         }
-        // Unstructured on purpose: the caller runs in KeybindHelper's
-        // held-key task, which every keyDown and a Shift release cancel; a
-        // cancelled Task.sleep returns at once and would spin the wait.
-        await Task { @MainActor [weak self] in
+        activationPending = true
+        activationCancelled = false
+        pendingCycles = 0
+        Task { @MainActor [weak self] in
             await self?.startSession(isShiftPressed: isShiftPressed)
-        }.value
+        }
     }
 
     @MainActor
     private func startSession(isShiftPressed: Bool) async {
-        activationPending = true
-        activationCancelled = false
-        pendingCycles = 0
         defer {
             activationPending = false
             commitOnActivation = false

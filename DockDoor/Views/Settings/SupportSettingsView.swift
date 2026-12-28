@@ -247,6 +247,7 @@ private struct PermissionRow: View {
 
 private struct DebugLoggingRow: View {
     @Default(.debugMode) var debugMode
+    @State private var isExporting = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -256,7 +257,7 @@ private struct DebugLoggingRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Debug Logging")
                         .font(.body)
-                    Text("Capture performance metrics for troubleshooting")
+                    Text("Records what DockDoor does (switcher, displays, window moves) to a log you can share when reporting a problem")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -267,12 +268,23 @@ private struct DebugLoggingRow: View {
                     .labelsHidden()
             }
 
-            if debugMode {
-                HStack(spacing: 12) {
-                    Button("Export Logs") {
-                        if let url = DebugLogger.exportLogs() {
+            HStack(spacing: 12) {
+                Button(isExporting ? "Exporting…" : "Export Diagnostics Report") {
+                    isExporting = true
+                    Task { @MainActor in
+                        if let url = await DiagnosticsReport.export() {
                             NSWorkspace.shared.activateFileViewerSelecting([url])
                         }
+                        isExporting = false
+                    }
+                }
+                .buttonStyle(.settings)
+                .disabled(isExporting)
+                .settingsSearchTarget("support.exportDiagnostics")
+
+                if debugMode {
+                    Button("Show Log") {
+                        NSWorkspace.shared.activateFileViewerSelecting([DebugLogger.logFileURL])
                     }
                     .buttonStyle(.settings)
 
@@ -281,8 +293,13 @@ private struct DebugLoggingRow: View {
                     }
                     .buttonStyle(.settings)
                 }
-                .padding(.leading, 40)
             }
+            .padding(.leading, 40)
+
+            Text("The report is one text file saved to Downloads: displays, Spaces, window positions, settings and the recent log. It includes app names and window titles.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 40)
         }
     }
 }

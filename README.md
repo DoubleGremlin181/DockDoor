@@ -77,6 +77,12 @@ It's off by default: turn it on in **Settings › Space Switcher**. Shortcuts li
 
 When a display is unplugged, macOS piles its windows onto the remaining display. With this on, DockDoor keeps the unplugged display's desktops apart and moves each window back to its original display and desktop when the display returns. Only windows the Space Switcher has seen are remembered, and desktops are never created or removed. It needs **Displays have separate Spaces** (System Settings › Desktop & Dock) and lives under **Settings › Space Switcher › Display memory**.
 
+Nothing is moved or resized while the Mac is asleep, its displays are off or the screen is locked: a monitor that was on before sleep usually re-attaches a few seconds after the wake, and macOS then puts its windows back by itself.
+
+### Reporting a problem
+
+Turn on **Settings › Support › Debug Logging**, reproduce the problem, then click **Export Diagnostics Report**. It saves one text file to Downloads with the displays, Spaces, window positions (as the app and as the window server see them), DockDoor's settings and the recent log, ready to attach to an issue. The file includes app names and window titles. The log itself lives in `~/Library/Logs/DockDoor` and is capped at a few megabytes.
+
 ![DockDoor showing four Chrome windows as live previews above the Dock](resources/web/previews-poster.webp)
 
 ## Table of Contents

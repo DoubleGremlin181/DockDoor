@@ -442,6 +442,7 @@ extension WindowInfo {
         }
 
         let wasOwnerActive = ownerApp.isActive
+        WindowUtil.updateTimestampOptimistically(for: self)
 
         var psn = ProcessSerialNumber()
         _ = GetProcessForPID(ownerApp.processIdentifier, &psn)
@@ -477,7 +478,6 @@ extension WindowInfo {
 
             while retryCount < maxRetries {
                 if attemptActivation() {
-                    WindowUtil.updateTimestampOptimistically(for: window)
                     if window.isMinimized {
                         WindowUtil.updateCachedWindowState(window, isMinimized: false)
                     }

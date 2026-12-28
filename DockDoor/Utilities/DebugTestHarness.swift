@@ -33,6 +33,9 @@
                 ("purgeCache", { _ in WindowUtil.purgeAllCaches() }),
                 ("simulateWake", { [weak self] _ in self?.hooks.simulateWake() }),
                 ("resetKeybind", { [weak self] _ in self?.hooks.resetKeybind() }),
+                // Holds the main thread, as heavy UI work does, so input ordering can be tested.
+                ("stallMain", { n in Thread.sleep(forTimeInterval: min(Double(n.object as? String ?? "") ?? 0.2, 2)) }),
+                ("presence", { n in Self.injectPresence(n.object as? String) }),
             ]
             for (name, handler) in handlers {
                 let token = center.addObserver(forName: Notification.Name(Self.prefix + name), object: nil, queue: .main, using: handler)
@@ -125,6 +128,16 @@
             if let data = try? JSONSerialization.data(withJSONObject: serializable), let json = String(data: data, encoding: .utf8) {
                 write(json, to: settingsLog)
             }
+        }
+
+        private static func injectPresence(_ name: String?) {
+            let signals: [String: UserPresence.Signal] = [
+                "locked": .sessionLocked, "unlocked": .sessionUnlocked,
+                "screensDidSleep": .screensDidSleep, "screensDidWake": .screensDidWake,
+                "willSleep": .systemWillSleep, "didWake": .systemDidWake,
+            ]
+            guard let name, let signal = signals[name] else { return }
+            SpaceTopology.shared.debugInject(signal)
         }
 
         private static func toggleDefault(_ key: String?) {

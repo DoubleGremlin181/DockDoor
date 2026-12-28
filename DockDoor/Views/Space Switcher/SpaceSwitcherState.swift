@@ -66,7 +66,12 @@ final class SpaceSwitcherState: ObservableObject {
         let flattened = flattenedPositions()
         guard !flattened.isEmpty else { return }
         let current = flattened.firstIndex(of: selection) ?? 0
-        selection = flattened[(current + delta + flattened.count) % flattened.count]
+        selection = flattened[Self.wrapped(current + delta, count: flattened.count)]
+    }
+
+    /// `index` modulo `count`, for any distance in either direction
+    static func wrapped(_ index: Int, count: Int) -> Int {
+        ((index % count) + count) % count
     }
 
     /// First advance on activation; same order as every later press so

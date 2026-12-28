@@ -44,10 +44,14 @@ struct DisplayChangeCoalescer {
     static let hardCap: TimeInterval = 20
     static let quiescenceLadder: [TimeInterval] = [1.5, 3.5, 8]
     static let cooldown: TimeInterval = 3
-    static let wakeSettle: TimeInterval = 5
+    /// A monitor that was on before sleep often re-attaches several seconds
+    /// after the wake; acting before it does moves windows twice.
+    static let wakeSettle: TimeInterval = 12
 
     private(set) var phase: Phase = .idle
     private(set) var lastActed: Signature
+    /// What the action in progress was started for
+    private var actingOn: Signature?
     /// A pre-change snapshot was captured for the burst in progress
     private(set) var hasPreChange = false
     private var changeDuringAction = false
@@ -132,9 +136,13 @@ struct DisplayChangeCoalescer {
         return [.capturePreChange]
     }
 
-    /// The owner finished the action started by `.act`.
+    /// The owner finished the action started by `.act`. What was acted on is
+    /// the signature the action began with, not the one at its end: displays
+    /// that changed while it ran (a monitor returning mid-removal) still
+    /// differ from it when the burst is evaluated again.
     mutating func actionFinished(now: Date, signature: Signature) -> [Effect] {
-        lastActed = signature
+        lastActed = actingOn ?? signature
+        actingOn = nil
         hasPreChange = false
         if sleepDuringAction {
             sleepDuringAction = false
@@ -168,6 +176,7 @@ struct DisplayChangeCoalescer {
     private mutating func beginAction(signature: Signature) -> [Effect] {
         phase = .acting
         changeDuringAction = false
+        actingOn = signature
         return [.act(previous: lastActed, current: signature)]
     }
 }

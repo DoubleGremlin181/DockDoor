@@ -23,10 +23,12 @@ struct DisplaySpacesRecord: Codable, Hashable {
     /// learned-map entries that reference them)
     let sessionToken: String
 
-    /// Same desktops in the same order (timestamps and the current-desktop
-    /// marker ignored, so plain space switches never rewrite the store)
+    /// Same desktops in the same order, noted in the same login session
+    /// (timestamps and the current-desktop marker ignored, so plain space
+    /// switches never rewrite the store). A record kept from an earlier
+    /// session would mark this session's window IDs as stale.
     func isEquivalent(to other: DisplaySpacesRecord) -> Bool {
-        identity == other.identity && spaces.count == other.spaces.count
+        identity == other.identity && sessionToken == other.sessionToken && spaces.count == other.spaces.count
             && zip(spaces, other.spaces).allSatisfy { a, b in
                 a.uuid == b.uuid && a.id == b.id && a.index == b.index && a.isFullscreen == b.isFullscreen
             }
