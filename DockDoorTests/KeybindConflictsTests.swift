@@ -53,7 +53,10 @@ private var ctrlTab: UserKeyBind {
     UserKeyBind(keyCode: tab, modifierFlags: Defaults[.Int64maskControl])
 }
 
+/// On the main actor, as in the app: a refusal names the key through the
+/// keyboard layout, which macOS only serves on the main thread.
 @Suite(.serialized)
+@MainActor
 struct KeybindConflictsTests {
     // MARK: Space ↔ Window primary
 
